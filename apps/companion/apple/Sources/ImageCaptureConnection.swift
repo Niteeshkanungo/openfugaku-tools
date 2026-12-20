@@ -50,13 +50,16 @@ import ImageCaptureCore
     adapter = nil
     if let camera {
       self.camera = nil
-      camera.ptpEventHandler = nil
       if camera.hasOpenSession { camera.requestCloseSession() }
     }
     browser.stop()
   }
 
-  func deviceBrowser(_ browser: ICDeviceBrowser, didAdd device: ICDevice, moreComing: Bool) {
+  nonisolated func deviceBrowser(_ browser: ICDeviceBrowser, didAdd device: ICDevice, moreComing: Bool) {
+    DispatchQueue.main.async { self.add(device) }
+  }
+
+  private func add(_ device: ICDevice) {
     guard waiting != nil, camera == nil, let candidate = device as? ICCameraDevice,
           candidate.usbVendorID == 0x04cb, candidate.usbProductID != 0xff80,
           !candidate.hasOpenSession else { return }
@@ -65,7 +68,11 @@ import ImageCaptureCore
     candidate.requestOpenSession()
   }
 
-  func device(_ device: ICDevice, didOpenSessionWithError error: Error?) {
+  nonisolated func device(_ device: ICDevice, didOpenSessionWithError error: Error?) {
+    DispatchQueue.main.async { self.opened(device, error: error) }
+  }
+
+  private func opened(_ device: ICDevice, error: Error?) {
     guard camera === device, let camera, let waiting else {
       if closed && error == nil { device.requestCloseSession() }
       return
@@ -80,32 +87,38 @@ import ImageCaptureCore
     } catch { finish(error) }
   }
 
-  func deviceBrowser(_ browser: ICDeviceBrowser, didRemove device: ICDevice, moreGoing: Bool) {
+  nonisolated func deviceBrowser(_ browser: ICDeviceBrowser, didRemove device: ICDevice, moreGoing: Bool) {
     didRemove(device)
   }
-  func didRemove(_ device: ICDevice) {
-    if device === camera { camera = nil; close() }
+  nonisolated func didRemove(_ device: ICDevice) {
+    self.device(device, didCloseSessionWithError: nil)
   }
-  func device(_ device: ICDevice, didCloseSessionWithError error: Error?) {
-    if device === camera { camera = nil; finish(error ?? ImageCapturePTP.Failure.disconnected) }
+  nonisolated func device(_ device: ICDevice, didCloseSessionWithError error: Error?) {
+    DispatchQueue.main.async {
+      guard device === self.camera else { return }
+      self.camera = nil
+      self.finish(error ?? ImageCapturePTP.Failure.disconnected)
+    }
   }
-  func cameraDeviceDidEnableAccessRestriction(_ device: ICDevice) {
-    if device === camera { close() }
+  nonisolated func cameraDeviceDidEnableAccessRestriction(_ device: ICDevice) {
+    DispatchQueue.main.async { if device === self.camera { self.close() } }
   }
-  func cameraDevice(_ camera: ICCameraDevice, didReceivePTPEvent eventData: Data) {
-    adapter?.receive(event: eventData)
+  nonisolated func cameraDevice(_ camera: ICCameraDevice, didReceivePTPEvent eventData: Data) {
+    DispatchQueue.main.async {
+      if camera === self.camera { self.adapter?.receive(event: eventData) }
+    }
   }
 
   // This transport consumes PTP packets, independent of the OS media catalog.
-  func cameraDeviceDidRemoveAccessRestriction(_ device: ICDevice) {}
-  func cameraDevice(_ camera: ICCameraDevice, didAdd items: [ICCameraItem]) {}
-  func cameraDevice(_ camera: ICCameraDevice, didRemove items: [ICCameraItem]) {}
-  func cameraDevice(_ camera: ICCameraDevice, didRenameItems items: [ICCameraItem]) {}
-  func cameraDeviceDidChangeCapability(_ camera: ICCameraDevice) {}
-  func deviceDidBecomeReady(withCompleteContentCatalog device: ICCameraDevice) {}
-  func cameraDevice(_ camera: ICCameraDevice, didReceiveThumbnail thumbnail: CGImage?,
+  nonisolated func cameraDeviceDidRemoveAccessRestriction(_ device: ICDevice) {}
+  nonisolated func cameraDevice(_ camera: ICCameraDevice, didAdd items: [ICCameraItem]) {}
+  nonisolated func cameraDevice(_ camera: ICCameraDevice, didRemove items: [ICCameraItem]) {}
+  nonisolated func cameraDevice(_ camera: ICCameraDevice, didRenameItems items: [ICCameraItem]) {}
+  nonisolated func cameraDeviceDidChangeCapability(_ camera: ICCameraDevice) {}
+  nonisolated func deviceDidBecomeReady(withCompleteContentCatalog device: ICCameraDevice) {}
+  nonisolated func cameraDevice(_ camera: ICCameraDevice, didReceiveThumbnail thumbnail: CGImage?,
                     for item: ICCameraItem, error: Error?) {}
-  func cameraDevice(_ camera: ICCameraDevice, didReceiveMetadata metadata: [AnyHashable: Any]?,
+  nonisolated func cameraDevice(_ camera: ICCameraDevice, didReceiveMetadata metadata: [AnyHashable: Any]?,
                     for item: ICCameraItem, error: Error?) {}
 }
 #endif
