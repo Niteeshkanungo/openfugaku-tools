@@ -185,6 +185,22 @@ fn run_camera_remote_ap(
     outcome
 }
 
+fn parse_loopback_bridge(spec: &str) -> Option<(Ipv4Addr, u16, u16, u16)> {
+    let (host, ports) = spec.trim().split_once(':')?;
+    let ip: Ipv4Addr = host.parse().ok()?;
+    if !ip.is_loopback() {
+        return None;
+    }
+    let mut parts = ports.split(',');
+    let cmd: u16 = parts.next()?.parse().ok()?;
+    let evt: u16 = parts.next()?.parse().ok()?;
+    let vid: u16 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((ip, cmd, evt, vid))
+}
+
 fn run_personal_hotspot(
     opts: &Options,
     handle: &Handle,
@@ -192,6 +208,25 @@ fn run_personal_hotspot(
     on_state: &(dyn Fn(RecordInput) + Sync),
 ) -> std::result::Result<(), String> {
     let commands = handle.commands.lock().unwrap();
+    if let Some((ip, cmd_port, evt_port, vid_port)) = opts
+        .address
+        .as_deref()
+        .and_then(parse_loopback_bridge)
+    {
+        return run_hotspot_session(
+            ip,
+            cmd_port,
+            evt_port,
+            vid_port,
+            &opts.destination,
+            opts.guid,
+            opts.camera.clone(),
+            &handle.stopped,
+            &commands,
+            on_frame,
+            on_state,
+        );
+    }
     let direct = opts
         .address
         .as_deref()

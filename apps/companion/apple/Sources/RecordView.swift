@@ -92,18 +92,28 @@ struct RecordView: View {
   ) -> some View {
     let canvas = CGRect(origin: .zero, size: canvasSize)
     let hud = !clean && screen.phase != .idle
+    let pictureRect = resolvedPictureRect(
+      layout: layout, field: field, canvas: canvas, clean: clean)
     return ZStack(alignment: .topLeading) {
       MonitorTheme.canvas
 
-      pictureWell(rect: layout.picture)
-        .liveModuleFrame(layout.picture)
+      // In portrait, keep the glowing recording border behind the full-bleed
+      // picture so its inward shadow stays on the bezel and never tints the photo.
+      if screen.isRecording && field.portrait {
+        MonitorRecordingBorder()
+          .frame(width: canvasSize.width, height: canvasSize.height)
+          .allowsHitTesting(false)
+      }
+
+      pictureWell(rect: pictureRect)
+        .liveModuleFrame(pictureRect)
 
       if hud && frameBuffer.policy.image.falseColor {
-        falseColorReference(picture: layout.picture, field: field)
+        falseColorReference(picture: pictureRect, field: field)
       }
 
       if hud && !activeScopes.isEmpty {
-        scopes(field: field, canvas: canvas, safeArea: safeArea)
+        scopes(field: field, pictureRect: pictureRect, canvas: canvas, safeArea: safeArea)
       }
 
       if !clean {
@@ -137,18 +147,61 @@ struct RecordView: View {
           .padding(.horizontal, 12)
           .padding(.vertical, 6)
           .monitorGlass(in: Capsule(), density: .compact)
-          .position(x: layout.picture.midX, y: layout.picture.minY + 22)
+          .position(x: pictureRect.midX, y: pictureRect.minY + 22)
           .accessibilityIdentifier("record.error")
       }
 
       if screen.isRecording {
-        MonitorRecordingBorder()
-          .frame(width: canvasSize.width, height: canvasSize.height)
-          .allowsHitTesting(false)
+        if field.portrait {
+          RoundedRectangle(cornerRadius: 52)
+            .stroke(MonitorTheme.recording, lineWidth: 3)
+            .frame(width: canvasSize.width, height: canvasSize.height)
+            .allowsHitTesting(false)
+        } else {
+          MonitorRecordingBorder()
+            .frame(width: canvasSize.width, height: canvasSize.height)
+            .allowsHitTesting(false)
+        }
       }
     }
     .frame(width: canvasSize.width, height: canvasSize.height, alignment: .topLeading)
     .environment(\.interfaceLocked, locked)
+  }
+
+  private func resolvedPictureRect(
+    layout: LiveMonitorLayout, field: FieldMonitorLayout, canvas: CGRect, clean: Bool
+  ) -> CGRect {
+    let aspect = max(0.25, frameBuffer.sourceAspect)
+    if clean {
+      // Enlarge the picture to use the full canvas freed by hiding HUD chrome.
+      let fitW = canvas.width
+      let fitH = fitW / aspect
+      if fitH <= canvas.height {
+        return CGRect(
+          x: (canvas.width - fitW) / 2,
+          y: (canvas.height - fitH) / 2,
+          width: fitW,
+          height: fitH)
+      } else {
+        let h = canvas.height
+        let w = h * aspect
+        return CGRect(
+          x: (canvas.width - w) / 2,
+          y: 0,
+          width: w,
+          height: h)
+      }
+    }
+    if field.portrait {
+      // Sit directly beneath the status row so there is no dead black band above
+      // the picture and the scope band gets clean, uniform space below.
+      return CGRect(
+        x: layout.picture.minX,
+        y: layout.topDeck.maxY + 10,
+        width: layout.picture.width,
+        height: layout.picture.height)
+    }
+    return layout.picture
   }
 
   // MARK: - Picture
@@ -675,7 +728,9 @@ struct RecordView: View {
     }
   }
 
-  private func scopes(field: FieldMonitorLayout, canvas: CGRect, safeArea: EdgeInsets) -> some View {
+  private func scopes(
+    field: FieldMonitorLayout, pictureRect: CGRect, canvas: CGRect, safeArea: EdgeInsets
+  ) -> some View {
     let clearance = field.scopeClearance(safeArea: MonitorSafeArea(
       top: safeArea.top, leading: safeArea.leading, bottom: safeArea.bottom,
       trailing: safeArea.trailing))
@@ -685,33 +740,36 @@ struct RecordView: View {
     let obstacles = field.scopeObstacles(
       [.status, .telemetry, .lock, .settings, .media, .record, .display, .values, .tools]
     ).map(\.cgRect)
-    let picture = field.picture.cgRect
+    let picture = pictureRect
     let bundle = frameBuffer.scopeBundle
     let revision = frameBuffer.scopeRevision
-    let seats = field.portrait
-      ? portraitSeats(
-        activeScopes,
-        band: CGRect(
-          x: bounds.minX, y: field.status.cgRect.maxY + 12, width: bounds.width,
-          height: picture.minY - 12 - (field.status.cgRect.maxY + 12)))
-      : [:]
+    let sideMargin: CGFloat = 12
+    let portraitTop = pictureRect.maxY + (frameBuffer.policy.image.falseColor ? 54 : 12)
+    let portraitBottom = min(field.values.cgRect.minY, field.assists.cgRect.minY) - 10
+    let portraitBand = CGRect(
+      x: sideMargin,
+      y: portraitTop,
+      width: max(120, canvas.width - sideMargin * 2),
+      height: max(84, portraitBottom - portraitTop))
+    let seats = field.portrait ? portraitSeats(activeScopes, band: portraitBand) : [:]
     return ZStack(alignment: .topLeading) {
       ForEach(activeScopes, id: \.self) { scope in
         let seat = seats[scope]
-        let scale = scopeScales[scope] ?? seat?.scale ?? 1
+        let scale = scopeScales[scope] ?? 1
+        let base = seat?.size ?? scope.baseSize
         let preferred = CGSize(
-          width: (scope.baseSize.width * scale).rounded(),
-          height: (scope.baseSize.height * scale).rounded())
+          width: (base.width * scale).rounded(),
+          height: (base.height * scale).rounded())
         let layout = MonitorScopePanelLayout(
-          baseSize: scope.baseSize,
+          baseSize: seat?.size ?? scope.baseSize,
           preferredSize: preferred,
           center: scopeCenters[scope] ?? seat?.center
             ?? defaultCenter(
               scope, size: preferred, picture: picture, statusBottom: field.status.cgRect.maxY),
           scale: scale,
           canvas: canvas,
-          movementBounds: bounds,
-          obstacles: obstacles)
+          movementBounds: field.portrait ? portraitBand : bounds,
+          obstacles: field.portrait ? [] : obstacles)
         MonitorMovableScopePanel(
           layout: layout,
           enabled: !locked,
@@ -731,38 +789,27 @@ struct RecordView: View {
     }
   }
 
-  /// Portrait leaves a band between the status row and the picture; unmoved scopes fill it in
-  /// rows at one shared scale, the largest that fits.
-  private func portraitSeats(_ scopes: [ScopeID], band: CGRect) -> [ScopeID: (center: CGPoint, scale: CGFloat)] {
+  /// Portrait seats all active scopes directly below the picture with a shared
+  /// height, equal widths, even 10pt gutters, and clean 12pt side margins.
+  private func portraitSeats(_ scopes: [ScopeID], band: CGRect) -> [ScopeID: (center: CGPoint, size: CGSize)] {
     guard !scopes.isEmpty, band.width > 40, band.height > 40 else { return [:] }
     let gap: CGFloat = 10
-    var best: (scale: CGFloat, rows: [[ScopeID]]) = (0, [])
-    for rowCount in 1...scopes.count {
-      let perRow = Int((Double(scopes.count) / Double(rowCount)).rounded(.up))
-      let rows = stride(from: 0, to: scopes.count, by: perRow).map {
-        Array(scopes[$0..<min($0 + perRow, scopes.count)])
-      }
-      let widthScale = rows.map { row in
-        (band.width - gap * CGFloat(row.count - 1)) / row.reduce(0) { $0 + $1.baseSize.width }
-      }.min() ?? 1
-      let height = rows.reduce(0) { $0 + ($1.map(\.baseSize.height).max() ?? 0) }
-      let heightScale = (band.height - gap * CGFloat(rows.count - 1)) / height
-      let scale = min(1, widthScale, heightScale)
-      if scale > best.scale { best = (scale, rows) }
-    }
-    let scale = best.scale
-    let heights = best.rows.map { ($0.map(\.baseSize.height).max() ?? 0) * scale }
-    var y = band.midY - (heights.reduce(0, +) + gap * CGFloat(heights.count - 1)) / 2
-    var seats: [ScopeID: (center: CGPoint, scale: CGFloat)] = [:]
-    for (row, rowHeight) in zip(best.rows, heights) {
-      let rowWidth = row.reduce(0) { $0 + $1.baseSize.width * scale } + gap * CGFloat(row.count - 1)
-      var x = band.midX - rowWidth / 2
-      for scope in row {
-        let size = CGSize(width: scope.baseSize.width * scale, height: scope.baseSize.height * scale)
-        seats[scope] = (CGPoint(x: x + size.width / 2, y: y + rowHeight / 2), scale)
-        x += size.width + gap
-      }
-      y += rowHeight + gap
+    let maxPerRow = min(scopes.count, 3)
+    let rowCount = Int((Double(scopes.count) / Double(maxPerRow)).rounded(.up))
+    let panelW = floor((band.width - gap * CGFloat(max(maxPerRow - 1, 0))) / CGFloat(max(maxPerRow, 1)))
+    let maxRowH = floor((band.height - gap * CGFloat(max(rowCount - 1, 0))) / CGFloat(max(rowCount, 1)))
+    let panelH = min(maxRowH, max(76, floor(panelW * 0.72)))
+
+    var seats: [ScopeID: (center: CGPoint, size: CGSize)] = [:]
+    for (index, scope) in scopes.enumerated() {
+      let row = index / maxPerRow
+      let col = index % maxPerRow
+      let itemsInRow = min(maxPerRow, scopes.count - row * maxPerRow)
+      let rowW = CGFloat(itemsInRow) * panelW + CGFloat(max(itemsInRow - 1, 0)) * gap
+      let startX = band.midX - rowW / 2
+      let cx = startX + CGFloat(col) * (panelW + gap) + panelW / 2
+      let cy = band.minY + CGFloat(row) * (panelH + gap) + panelH / 2
+      seats[scope] = (CGPoint(x: cx, y: cy), CGSize(width: panelW, height: panelH))
     }
     return seats
   }
@@ -797,10 +844,7 @@ struct RecordView: View {
     switch scope {
     case .waveform:
       MonitorScopePanelPlate(title: "WAVE", chip: "LUMA", size: size) {
-        MonitorWaveformScopePlot(
-          samples: bundle.samples, trail: bundle.trailSamples, mode: .waveform(.luma),
-          axis: bundle.levelAxis ?? ScopeLevelAxis(transfer: bundle.transfer, clipByte: bundle.clipByte),
-          revision: revision, intensity: 0.25, size: size)
+        continuousWaveformView(image: frameBuffer.waveformImage, size: size)
       }
       .accessibilityIdentifier("record.scope.waveform")
     case .parade:
@@ -832,6 +876,37 @@ struct RecordView: View {
           .padding(.bottom, 6)
       }
       .accessibilityIdentifier("record.scope.traffic")
+    }
+  }
+
+  /// Renders the 256×128 accumulated luma phosphor trace stretched across the
+  /// full waveform plot rect with calibrated 0 / 18% / 100 IRE guide lines.
+  private func continuousWaveformView(image: CGImage?, size: CGSize) -> some View {
+    let plot = MonitorWaveformAxis.plotRect(in: size)
+    return ZStack(alignment: .topLeading) {
+      if let image {
+        Image(decorative: image, scale: 1, orientation: .up)
+          .interpolation(.high)
+          .resizable()
+          .frame(width: plot.width, height: plot.height)
+          .offset(x: plot.minX, y: plot.minY)
+      }
+      Canvas { context, canvasSize in
+        let rect = MonitorWaveformAxis.plotRect(in: canvasSize)
+        func guide(_ ire: Double, color: Color, dashed: Bool) {
+          let y = MonitorWaveformAxis.scaleLineY(ire, rect)
+          var path = Path()
+          path.move(to: CGPoint(x: rect.minX, y: y))
+          path.addLine(to: CGPoint(x: rect.maxX, y: y))
+          let style = dashed ? StrokeStyle(lineWidth: 1, dash: [4, 3]) : StrokeStyle(lineWidth: 1)
+          context.stroke(path, with: .color(color), style: style)
+        }
+        guide(100, color: MonitorScopePalette.clip.opacity(0.75), dashed: true)
+        guide(41, color: MonitorScopePalette.middle.opacity(0.65), dashed: false)
+        guide(0, color: MonitorScopePalette.clip.opacity(0.75), dashed: true)
+      }
+      .frame(width: size.width, height: size.height)
+      .allowsHitTesting(false)
     }
   }
 

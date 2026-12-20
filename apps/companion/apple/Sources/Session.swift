@@ -318,13 +318,24 @@ import SwiftUI
       }
       recordWorker = worker
       let guid = self.guid
+      #if DEBUG
+      let effectiveAddress: String? = {
+        let args = ProcessInfo.processInfo.arguments
+        if let idx = args.firstIndex(of: "-RecordBridge"), args.indices.contains(idx + 1) {
+          return args[idx + 1]
+        }
+        return address
+      }()
+      #else
+      let effectiveAddress = address
+      #endif
       DispatchQueue.global(qos: .userInitiated).async {
         worker.run(
           transport: transport,
           wifi: wifi,
           destination: destination,
           camera: camera,
-          address: address,
+          address: effectiveAddress,
           guid: guid
         )
       }

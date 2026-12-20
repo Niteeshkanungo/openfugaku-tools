@@ -275,4 +275,57 @@ import XCTest
     movie.tap()
     XCUIDevice.shared.orientation = .portrait
   }
+
+  /// End-to-end test against a live X70 1.10 emulator bridged over Personal Hotspot
+  /// (`hotspot-remote`). Activated when `FUJIMOD_RECORD_BRIDGE` is set in the
+  /// test runner environment (e.g. `127.0.0.1:55740,55741,55742`).
+  func testRecordLiveEmulator() throws {
+    guard let bridge = ProcessInfo.processInfo.environment["FUJIMOD_RECORD_BRIDGE"],
+          !bridge.isEmpty
+    else {
+      throw XCTSkip("Set FUJIMOD_RECORD_BRIDGE=127.0.0.1:cmd,evt,vid to run against a live X70 emulator.")
+    }
+    XCUIDevice.shared.orientation = .portrait
+    let app = XCUIApplication()
+    app.launchArguments = ["-RecordBridge", bridge]
+    app.launch()
+
+    let tab = app.tabBars.buttons["Record"].firstMatch
+    XCTAssertTrue(tab.waitForExistence(timeout: 10))
+    tab.tap()
+
+    let connect = app.buttons["CONNECT"].firstMatch
+    XCTAssertTrue(connect.waitForExistence(timeout: 10))
+    connect.tap()
+
+    // Wait for live view from the emulated X70 over Personal Hotspot.
+    let movie = app.buttons["record.movie"].firstMatch
+    XCTAssertTrue(movie.waitForExistence(timeout: 30))
+    // Wait until a real control from 0x902B (EV, WB, or ISO) appears.
+    let wb = app.buttons["record.control.wb"].firstMatch
+    let ev = app.buttons["record.control.ev"].firstMatch
+    let iso = app.buttons["record.control.iso"].firstMatch
+    XCTAssertTrue(
+      wb.waitForExistence(timeout: 20)
+        || ev.waitForExistence(timeout: 5)
+        || iso.waitForExistence(timeout: 5)
+    )
+    sleep(2)
+    capture("RecordLiveX70")
+
+    // Step a real writable X70 setting (WB 0x5005 or EV 0x5010) and capture.
+    let targetControl = wb.exists ? wb : (ev.exists ? ev : iso)
+    targetControl.tap()
+    let plus = app.buttons["record.step.plus"].firstMatch
+    XCTAssertTrue(plus.waitForExistence(timeout: 5))
+    plus.tap()
+    sleep(2)
+    capture("RecordLiveX70Stepped")
+    targetControl.tap()
+
+    // Cleanly stop the live view session.
+    let stop = app.buttons["record.stop"].firstMatch
+    if stop.waitForExistence(timeout: 5) { stop.tap() }
+    sleep(1)
+  }
 }

@@ -28,6 +28,7 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
   private var decoding = false
   private var latestBuffer: CVPixelBuffer?
   private var latestImage: CIImage?
+  private var lastWaveformTime: CFTimeInterval = 0
   private var currentPolicy: MonitorAssistPolicy = {
     var policy = MonitorAssistPolicy()
     policy.waveform = true
@@ -102,7 +103,7 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
 
   func updatePolicy(
     _ policy: MonitorAssistPolicy,
-    deliver: @escaping @Sendable (CGFloat?, ScopeAssistBundle?) -> Void
+    deliver: @escaping @Sendable (CGFloat?, ScopeAssistBundle?, CGImage?) -> Void
   ) {
     lock.lock()
     currentPolicy = policy
@@ -110,7 +111,7 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
     lock.unlock()
     assistEngine.updatePolicy(effects: policy, transfer: .rec709)
     if let buffer {
-      process(buffer, policy: policy, remainingWarmRetries: policy.image.falseColor ? 4 : 0, deliver: deliver)
+      process(buffer, policy: policy, remainingWarmRetries: policy.image.falseColor ? 4 : 0, forceWaveform: true, deliver: deliver)
       if policy.image.falseColor {
         decodeQueue.asyncAfter(deadline: .now() + .milliseconds(600)) { [weak self] in
           guard let self else { return }
@@ -119,7 +120,7 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
           let latest = self.latestBuffer
           self.lock.unlock()
           if current.image.falseColor, let latest {
-            self.process(latest, policy: current, remainingWarmRetries: 0, deliver: deliver)
+            self.process(latest, policy: current, remainingWarmRetries: 0, forceWaveform: false, deliver: deliver)
           }
         }
       }
@@ -128,7 +129,7 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
 
   func submitJPEG(
     _ jpeg: Data,
-    deliver: @escaping @Sendable (CGFloat?, ScopeAssistBundle?) -> Void
+    deliver: @escaping @Sendable (CGFloat?, ScopeAssistBundle?, CGImage?) -> Void
   ) {
     lock.lock()
     pendingJPEG = jpeg
@@ -143,13 +144,13 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
 
   func submitPixelBuffer(
     _ buffer: CVPixelBuffer,
-    deliver: @escaping @Sendable (CGFloat?, ScopeAssistBundle?) -> Void
+    deliver: @escaping @Sendable (CGFloat?, ScopeAssistBundle?, CGImage?) -> Void
   ) {
     lock.lock()
     latestBuffer = buffer
     let policy = currentPolicy
     lock.unlock()
-    process(buffer, policy: policy, remainingWarmRetries: policy.image.falseColor ? 4 : 0, deliver: deliver)
+    process(buffer, policy: policy, remainingWarmRetries: policy.image.falseColor ? 4 : 0, forceWaveform: false, deliver: deliver)
   }
 
   func clear() {
@@ -161,7 +162,7 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
     baker?.reset()
   }
 
-  private func drain(deliver: @escaping @Sendable (CGFloat?, ScopeAssistBundle?) -> Void) {
+  private func drain(deliver: @escaping @Sendable (CGFloat?, ScopeAssistBundle?, CGImage?) -> Void) {
     while true {
       lock.lock()
       let next = pendingJPEG
@@ -179,7 +180,7 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
         lock.lock()
         latestBuffer = buffer
         lock.unlock()
-        process(buffer, policy: policy, remainingWarmRetries: 0, deliver: deliver)
+        process(buffer, policy: policy, remainingWarmRetries: 0, forceWaveform: false, deliver: deliver)
       } else if let source = CGImageSourceCreateWithData(data as CFData, nil),
                 let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
                 let buffer = Self.makePixelBuffer(from: cgImage)
@@ -187,7 +188,7 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
         lock.lock()
         latestBuffer = buffer
         lock.unlock()
-        process(buffer, policy: policy, remainingWarmRetries: 0, deliver: deliver)
+        process(buffer, policy: policy, remainingWarmRetries: 0, forceWaveform: false, deliver: deliver)
       }
     }
   }
@@ -196,13 +197,25 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
     _ buffer: CVPixelBuffer,
     policy: MonitorAssistPolicy,
     remainingWarmRetries: Int,
-    deliver: @escaping @Sendable (CGFloat?, ScopeAssistBundle?) -> Void
+    forceWaveform: Bool,
+    deliver: @escaping @Sendable (CGFloat?, ScopeAssistBundle?, CGImage?) -> Void
   ) {
+    let waveformImage: CGImage?
+    if policy.waveform {
+      let now = CACurrentMediaTime()
+      lock.lock()
+      let shouldSample = forceWaveform || (now - lastWaveformTime) >= 0.08
+      if shouldSample { lastWaveformTime = now }
+      lock.unlock()
+      waveformImage = shouldSample ? Self.renderWaveformImage(from: buffer) : nil
+    } else {
+      waveformImage = nil
+    }
     assistEngine.updatePolicy(effects: policy, transfer: .rec709)
     assistEngine.submit(buffer, effects: nil, transfer: nil) { [weak self] result in
       guard let self else { return }
       guard result.shouldPresent else {
-        deliver(nil, result.bundle)
+        deliver(nil, result.bundle, waveformImage)
         return
       }
       if policy.image.falseColor && result.overlayOnly && result.output.extent.isEmpty && remainingWarmRetries > 0 {
@@ -213,7 +226,7 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
           let latest = self.latestBuffer
           self.lock.unlock()
           if current.image.falseColor, let latest {
-            self.process(latest, policy: current, remainingWarmRetries: remainingWarmRetries - 1, deliver: deliver)
+            self.process(latest, policy: current, remainingWarmRetries: remainingWarmRetries - 1, forceWaveform: false, deliver: deliver)
           }
         }
         return
@@ -248,8 +261,124 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
       if targetSize.width > 0, targetSize.height > 0 {
         self.bakeAndPresent(image: imageToRender, drawableSize: targetSize)
       }
-      deliver(aspect, result.bundle)
+      deliver(aspect, result.bundle, waveformImage)
     }
+  }
+
+  /// Accumulate a continuous 256×128 luma waveform trace directly from the pixel buffer
+  /// so both portrait and large landscape waveform panels read as a smooth trace with no gaps.
+  private static func renderWaveformImage(from buffer: CVPixelBuffer) -> CGImage? {
+    CVPixelBufferLockBaseAddress(buffer, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+
+    let format = CVPixelBufferGetPixelFormatType(buffer)
+    let cols = 256
+    let bins = 128
+    var grid = [UInt16](repeating: 0, count: cols * bins)
+
+    if format == kCVPixelFormatType_32BGRA || format == kCVPixelFormatType_32ARGB {
+      guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+      let w = CVPixelBufferGetWidth(buffer)
+      let h = CVPixelBufferGetHeight(buffer)
+      guard w > 0, h > 0 else { return nil }
+      let bpr = CVPixelBufferGetBytesPerRow(buffer)
+      let ptr = base.assumingMemoryBound(to: UInt8.self)
+      let rowStep = max(1, h / 180)
+      let xStep = max(1, w / (cols * 2))
+      let isBGRA = (format == kCVPixelFormatType_32BGRA)
+      var y = 0
+      while y < h {
+        let rowPtr = ptr.advanced(by: y * bpr)
+        var x = 0
+        while x < w {
+          let px = x * 4
+          let r: Int
+          let g: Int
+          let b: Int
+          if isBGRA {
+            b = Int(rowPtr[px])
+            g = Int(rowPtr[px + 1])
+            r = Int(rowPtr[px + 2])
+          } else {
+            r = Int(rowPtr[px + 1])
+            g = Int(rowPtr[px + 2])
+            b = Int(rowPtr[px + 3])
+          }
+          // Rec.709 luma (0..255)
+          let luma = (54 * r + 183 * g + 19 * b) >> 8
+          let bin = min(bins - 1, max(0, (luma * (bins - 1)) / 255))
+          let col = min(cols - 1, (x * cols) / w)
+          let idx = (bins - 1 - bin) * cols + col
+          grid[idx] = grid[idx] &+ 1
+          x += xStep
+        }
+        y += rowStep
+      }
+    } else if CVPixelBufferIsPlanar(buffer), CVPixelBufferGetPlaneCount(buffer) >= 1,
+              let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0)
+    {
+      let w = CVPixelBufferGetWidthOfPlane(buffer, 0)
+      let h = CVPixelBufferGetHeightOfPlane(buffer, 0)
+      guard w > 0, h > 0 else { return nil }
+      let bpr = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+      let ptr = base.assumingMemoryBound(to: UInt8.self)
+      let rowStep = max(1, h / 180)
+      let xStep = max(1, w / (cols * 2))
+      var y = 0
+      while y < h {
+        let rowPtr = ptr.advanced(by: y * bpr)
+        var x = 0
+        while x < w {
+          let luma = Int(rowPtr[x])
+          let bin = min(bins - 1, max(0, (luma * (bins - 1)) / 255))
+          let col = min(cols - 1, (x * cols) / w)
+          let idx = (bins - 1 - bin) * cols + col
+          grid[idx] = grid[idx] &+ 1
+          x += xStep
+        }
+        y += rowStep
+      }
+    } else {
+      return nil
+    }
+
+    var rgba = [UInt8](repeating: 0, count: cols * bins * 4)
+    for c in 0..<cols {
+      var colPeak: UInt16 = 1
+      for r in 0..<bins {
+        let v = grid[r * cols + c]
+        if v > colPeak { colPeak = v }
+      }
+      let norm = max(6.0, Double(colPeak) * 0.65)
+      for r in 0..<bins {
+        let count = grid[r * cols + c]
+        guard count > 0 else { continue }
+        let t = min(1.0, pow(Double(count) / norm, 0.55))
+        let px = (r * cols + c) * 4
+        // Broadcast phosphor green-white trace
+        let alpha = UInt8(min(255.0, max(42.0, t * 255.0)))
+        rgba[px] = UInt8(min(255.0, 150.0 + t * 105.0))     // R
+        rgba[px + 1] = UInt8(min(255.0, 225.0 + t * 30.0))  // G
+        rgba[px + 2] = UInt8(min(255.0, 175.0 + t * 80.0))  // B
+        rgba[px + 3] = alpha
+      }
+    }
+
+    let data = Data(rgba)
+    guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+    return CGImage(
+      width: cols,
+      height: bins,
+      bitsPerComponent: 8,
+      bitsPerPixel: 32,
+      bytesPerRow: cols * 4,
+      space: CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+      provider: provider,
+      decode: nil,
+      shouldInterpolate: true,
+      intent: .defaultIntent
+    )
   }
 
   private func bakeAndPresent(image: CIImage, drawableSize: CGSize) {
@@ -314,6 +443,7 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
   @Published private(set) var sourceAspect: CGFloat = 3.0 / 2.0
   @Published private(set) var scopeBundle = ScopeAssistBundle.empty
   @Published private(set) var scopeRevision: UInt64 = 0
+  @Published private(set) var waveformImage: CGImage?
   /// Live frames per second, smoothed over recent frames; nil until two frames arrive.
   @Published private(set) var frameRate: Double?
   private var lastFrameTime: CFTimeInterval?
@@ -326,9 +456,9 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
   }() {
     didSet {
       guard oldValue != policy else { return }
-      pipeline.updatePolicy(policy) { [weak self] aspect, bundle in
+      pipeline.updatePolicy(policy) { [weak self] aspect, bundle, waveform in
         Task { @MainActor [weak self] in
-          self?.apply(aspect: aspect, bundle: bundle)
+          self?.apply(aspect: aspect, bundle: bundle, waveform: waveform)
         }
       }
     }
@@ -345,9 +475,9 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
   nonisolated func submit(_ jpeg: Data) {
     let arrival = CACurrentMediaTime()
     Task { @MainActor [weak self] in self?.measureFrame(at: arrival) }
-    pipeline.submitJPEG(jpeg) { [weak self] aspect, bundle in
+    pipeline.submitJPEG(jpeg) { [weak self] aspect, bundle, waveform in
       Task { @MainActor [weak self] in
-        self?.apply(aspect: aspect, bundle: bundle)
+        self?.apply(aspect: aspect, bundle: bundle, waveform: waveform)
       }
     }
   }
@@ -372,8 +502,10 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
       Task { @MainActor [weak self] in
         guard let self else { return }
         self.measureFrame(at: CACurrentMediaTime())
-        self.pipeline.submitPixelBuffer(buffer) { [weak self] decoded, bundle in
-          Task { @MainActor [weak self] in self?.apply(aspect: decoded ?? aspect, bundle: bundle) }
+        self.pipeline.submitPixelBuffer(buffer) { [weak self] decoded, bundle, waveform in
+          Task { @MainActor [weak self] in
+            self?.apply(aspect: decoded ?? aspect, bundle: bundle, waveform: waveform)
+          }
         }
       }
     }
@@ -395,14 +527,18 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
     frameRate = nil
     lastFrameTime = nil
     hasFrame = false
+    waveformImage = nil
     scopeBundle = .empty
     scopeRevision = 0
   }
 
-  private func apply(aspect: CGFloat?, bundle: ScopeAssistBundle?) {
+  private func apply(aspect: CGFloat?, bundle: ScopeAssistBundle?, waveform: CGImage?) {
     if let aspect, aspect.isFinite, aspect > 0 {
       self.sourceAspect = aspect
       self.hasFrame = true
+    }
+    if let waveform {
+      self.waveformImage = waveform
     }
     if let bundle {
       self.scopeBundle = bundle
