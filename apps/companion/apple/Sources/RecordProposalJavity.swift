@@ -32,10 +32,29 @@ private struct JavityMetalPictureView: UIViewRepresentable {
   }
 }
 
-/// Javity's hybrid Photo + Video Record proposal:
-/// - Distinct Photo (clean Fujifilm EVF + tactile shutter) and Video (cinema scopes + tally) modes,
-///   with a peer quick-action button beside the primary trigger so you can always snap a still or
-///   roll video without hunting for a switch.
+/// Fujifilm film-box palette for the one-tap Film Simulation badge (`0xd001`).
+private struct FilmSimPreset: Equatable {
+  let code: String
+  let name: String
+  let shortName: String
+  let swatch: Color
+
+  static let all: [FilmSimPreset] = [
+    FilmSimPreset(code: "STD", name: "PROVIA", shortName: "PROVIA", swatch: Color(red: 0.16, green: 0.72, blue: 0.44)),
+    FilmSimPreset(code: "V", name: "VELVIA", shortName: "VELVIA", swatch: Color(red: 0.88, green: 0.24, blue: 0.32)),
+    FilmSimPreset(code: "S", name: "ASTIA", shortName: "ASTIA", swatch: Color(red: 0.86, green: 0.44, blue: 0.68)),
+    FilmSimPreset(code: "CC", name: "CLASSIC CHROME", shortName: "CHROME", swatch: Color(red: 0.56, green: 0.64, blue: 0.72)),
+    FilmSimPreset(code: "ACROS", name: "ACROS", shortName: "ACROS", swatch: Color(red: 0.82, green: 0.84, blue: 0.86)),
+  ]
+}
+
+/// Javity's Fujifilm Top-Plate & Director's Cine-Deck proposal:
+/// - Photo mode: Fujifilm rangefinder deck with a Film Simulation badge (`0xd001`),
+///   Self-Timer (`0x5012`), Flash (`0x500c`), AF Unlock (`0x9027`), a 2×4 `Q`-Menu tile grid
+///   in the lower deck (never covering the photo), and tactile knurled exposure wheels.
+/// - Video mode: Director's cinema deck with continuous phosphor Luma Waveform, RGB Histogram,
+///   Traffic Lights, a 1-tap Cinema Assist Ribbon (`FALSE`, `PEAK`, `ZEBRA`, `2.39`, `PARADE`, `VECT`),
+///   and bezel-only recording tally.
 /// - Reserves a clean 140×28 pt slot at top center below the safe area for the proposal switcher.
 struct JavityRecordView: View {
   enum ShootMode: String, CaseIterable {
@@ -48,14 +67,24 @@ struct JavityRecordView: View {
 
   @State private var mode: ShootMode = .photo
   @State private var clean = false
-  @State private var showAssistsTray = false
+  @State private var showQMenu = false
   @State private var gridEnabled = true
   @State private var guidesEnabled = false
   @State private var selectedControlCode: UInt16?
   @State private var shutterFlash = false
+  @State private var filmSimIndex = 3 // CLASSIC CHROME default in Studio preview
+  @State private var timerIndex = 0   // OFF / 2s / 10s
+  @State private var flashIndex = 0   // OFF / AUTO / ON
+  @State private var dialDragAccum: CGFloat = 0
 
   private var screen: RecordScreen { session.view.record }
   private let dialAccent = Color(red: 0.96, green: 0.68, blue: 0.18)
+  private let timerLabels = ["OFF", "2s", "10s"]
+  private let flashLabels = ["OFF", "AUTO", "ON"]
+
+  private var activeFilmSim: FilmSimPreset {
+    FilmSimPreset.all[filmSimIndex % FilmSimPreset.all.count]
+  }
 
   var body: some View {
     GeometryReader { proxy in
@@ -163,28 +192,37 @@ struct JavityRecordView: View {
             .padding(.top, 10)
         }
 
-        // Video mode shows the cinema scope band; Photo mode keeps a serene, distraction-free deck.
-        if mode == .video && hasActiveVideoScopes {
-          portraitVideoScopeBand(totalWidth: size.width - 24)
-            .padding(.top, 12)
+        if mode == .photo {
+          // Photo Mode: Fujifilm quick-status ribbon (Film Sim, Timer, Flash, AF Unlock) directly under the frame.
+          photoQuickRibbon
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+
+          if showQMenu {
+            qMenuGrid
+              .padding(.horizontal, 14)
+              .padding(.top, 10)
+              .transition(.opacity.combined(with: .move(edge: .top)))
+          }
+        } else {
+          // Video Mode: Equal-height cinema scopes + 1-tap Cinema Assist Ribbon directly below.
+          if hasActiveVideoScopes {
+            portraitVideoScopeBand(totalWidth: size.width - 24)
+              .padding(.top, 10)
+              .padding(.horizontal, 12)
+          }
+          cinemaAssistRibbon
             .padding(.horizontal, 12)
+            .padding(.top, 10)
         }
 
-        Spacer(minLength: 8)
+        Spacer(minLength: 6)
 
-        // Expandable single-row assists tray.
-        if showAssistsTray {
-          assistsTray
-            .padding(.horizontal, 12)
-            .padding(.bottom, 10)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
-        }
-
-        // Tactile step drawer for selected exposure parameter.
+        // Tactile notched Fujifilm knurled dial wheel for the selected exposure parameter.
         if let code = selectedControlCode,
            let control = screen.controls.first(where: { $0.code == code })
         {
-          stepBar(for: control)
+          knurledDialWheel(for: control)
             .padding(.horizontal, 14)
             .padding(.bottom, 10)
             .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -194,12 +232,12 @@ struct JavityRecordView: View {
         if !screen.controls.isEmpty && screen.phase != .idle {
           exposureStrip
             .padding(.horizontal, 14)
-            .padding(.bottom, 12)
+            .padding(.bottom, 10)
         }
 
-        // Mode switcher (PHOTO / VIDEO) + primary trigger flanked by Assists & Peer Quick-Action.
+        // Mode switcher (PHOTO / VIDEO) + primary trigger flanked by Q / Assists & Peer Quick-Action.
         modeSegmentedPill
-          .padding(.bottom, 12)
+          .padding(.bottom, 10)
 
         portraitTriggerDeck
           .padding(.horizontal, 24)
@@ -209,7 +247,7 @@ struct JavityRecordView: View {
     .frame(width: size.width, height: size.height)
   }
 
-  // MARK: - Landscape Layout
+  // MARK: - Landscape Layout (Full-Height Picture + Side Wings)
 
   private func landscapeLayout(size: CGSize, safe: EdgeInsets) -> some View {
     let aspect = max(0.5, frameBuffer.sourceAspect)
@@ -220,7 +258,7 @@ struct JavityRecordView: View {
     let trailPad = max(safe.trailing, 14)
 
     return ZStack {
-      // Full-bleed live picture centered on the dark canvas.
+      // Full-height 3:2 live picture centered on the dark canvas.
       viewfinder(width: fitW, height: actualH)
 
       if !clean {
@@ -233,46 +271,61 @@ struct JavityRecordView: View {
           Spacer()
         }
 
-        // Left rail: Assists button + expandable tray + scopes (mini EVF histogram in Photo, full scopes in Video).
+        // Left wing: Film Sim + EVF mini histogram + Q button (Photo), or Waveform + Histogram + 1-tap Video assists (Video).
         HStack {
           VStack(alignment: .leading, spacing: 8) {
             Spacer()
-            if mode == .video && hasActiveVideoScopes {
-              landscapeVideoScopes
-            } else if mode == .photo && frameBuffer.policy.histogram {
-              MonitorHistogramScopePlot(
-                display: frameBuffer.scopeBundle.histogramDisplay,
-                traffic: frameBuffer.scopeBundle.traffic,
-                showTrafficLights: false,
-                axis: frameBuffer.scopeBundle.levelAxis
-              )
-              .frame(width: 112, height: 54)
-              .padding(6)
-              .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
-              .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                  .stroke(Color.white.opacity(0.14), lineWidth: 0.75)
-              )
+            if mode == .video {
+              if hasActiveVideoScopes {
+                landscapeVideoScopes
+              }
+              HStack(spacing: 6) {
+                assistChip("FALSE", active: frameBuffer.policy.image.falseColor) {
+                  frameBuffer.policy.image.falseColor.toggle()
+                }
+                assistChip("PEAK", active: frameBuffer.policy.image.peaking) {
+                  frameBuffer.policy.image.peaking.toggle()
+                }
+                assistChip("ZEBRA", active: frameBuffer.policy.image.zebra) {
+                  frameBuffer.policy.image.zebra.toggle()
+                }
+              }
+            } else {
+              filmSimBadge(compact: true)
+              if frameBuffer.policy.histogram {
+                MonitorHistogramScopePlot(
+                  display: frameBuffer.scopeBundle.histogramDisplay,
+                  traffic: frameBuffer.scopeBundle.traffic,
+                  showTrafficLights: false,
+                  axis: frameBuffer.scopeBundle.levelAxis
+                )
+                .frame(width: 112, height: 54)
+                .padding(6)
+                .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(
+                  RoundedRectangle(cornerRadius: 10)
+                    .stroke(Color.white.opacity(0.14), lineWidth: 0.75)
+                )
+              }
+              qMenuToggleButton
             }
-            if showAssistsTray {
-              assistsTray
-                .frame(maxWidth: 360)
-            }
-            assistsToggleButton
           }
           .padding(.leading, leadPad)
           .padding(.bottom, max(safe.bottom, 12))
           Spacer()
         }
 
-        // Bottom center: Exposure step bar + dial strip.
+        // Bottom center: Knurled dial wheel (or Q-Menu sheet) + exposure dial strip.
         VStack(spacing: 8) {
           Spacer()
-          if let code = selectedControlCode,
-             let control = screen.controls.first(where: { $0.code == code })
+          if mode == .photo && showQMenu {
+            qMenuGrid
+              .frame(maxWidth: 380)
+          } else if let code = selectedControlCode,
+                    let control = screen.controls.first(where: { $0.code == code })
           {
-            stepBar(for: control)
-              .frame(maxWidth: 300)
+            knurledDialWheel(for: control)
+              .frame(maxWidth: 340)
           }
           if !screen.controls.isEmpty && screen.phase != .idle {
             exposureStrip
@@ -281,18 +334,17 @@ struct JavityRecordView: View {
         }
         .padding(.bottom, max(safe.bottom, 10))
 
-        // Right ergonomic thumb grip: Mode toggle + Primary Shutter/Record + Peer Quick-Action.
+        // Right ergonomic thumb grip: Vertical mode toggle + Primary Shutter/Record + Peer Quick-Action.
         HStack {
           Spacer()
           VStack(spacing: 14) {
-            modeSegmentedPill
+            landscapeModeStack
             primaryTriggerButton(diameter: 68)
             peerQuickActionButton
           }
           .padding(.trailing, trailPad)
         }
       } else {
-        // Clean mode: only a discreet DISP pill + primary trigger on the right.
         HStack {
           Spacer()
           VStack(spacing: 16) {
@@ -340,7 +392,7 @@ struct JavityRecordView: View {
       .padding(.vertical, 5)
       .background(.ultraThinMaterial, in: Capsule())
 
-      // Guaranteed 144 pt center gap for the proposal switcher capsule.
+      // Guaranteed 148 pt center gap for the proposal switcher capsule.
       Spacer(minLength: 148)
 
       if screen.isRecording {
@@ -379,7 +431,7 @@ struct JavityRecordView: View {
       withAnimation(.easeOut(duration: 0.16)) {
         clean.toggle()
         if clean {
-          showAssistsTray = false
+          showQMenu = false
           selectedControlCode = nil
         }
       }
@@ -394,6 +446,173 @@ struct JavityRecordView: View {
     }
     .buttonStyle(MonitorButtonStyle())
     .accessibilityIdentifier("javity.disp")
+  }
+
+  // MARK: - Fujifilm Photo Quick Ribbon & 2×4 Q-Menu
+
+  private func filmSimBadge(compact: Bool = false) -> some View {
+    Button {
+      filmSimIndex = (filmSimIndex + 1) % FilmSimPreset.all.count
+      session.record(.command(.stepProperty(code: 0xd001, increment: true)))
+    } label: {
+      HStack(spacing: 6) {
+        Text(activeFilmSim.code)
+          .font(MonitorTheme.font(9, weight: .bold))
+          .foregroundStyle(.black)
+          .padding(.horizontal, 5)
+          .padding(.vertical, 2)
+          .background(activeFilmSim.swatch, in: RoundedRectangle(cornerRadius: 4))
+        Text(compact ? activeFilmSim.shortName : activeFilmSim.name)
+          .font(MonitorTheme.font(compact ? 9.5 : 10, weight: .semibold))
+          .tracking(0.6)
+          .foregroundStyle(.white)
+          .lineLimit(1)
+      }
+      .padding(.horizontal, compact ? 8 : 9)
+      .padding(.vertical, 6)
+      .frame(maxWidth: compact ? 124 : nil, alignment: .leading)
+      .background(.ultraThinMaterial, in: Capsule())
+      .overlay(Capsule().stroke(activeFilmSim.swatch.opacity(0.45), lineWidth: 0.75))
+    }
+    .buttonStyle(MonitorButtonStyle())
+    .accessibilityIdentifier("javity.filmsim")
+  }
+
+  private var photoQuickRibbon: some View {
+    HStack(spacing: 8) {
+      filmSimBadge()
+
+      Spacer(minLength: 4)
+
+      // Self-timer (0x5012)
+      Button {
+        timerIndex = (timerIndex + 1) % timerLabels.count
+        session.record(.command(.stepProperty(code: 0x5012, increment: true)))
+      } label: {
+        HStack(spacing: 4) {
+          Image(systemName: "timer")
+            .font(.system(size: 11, weight: .semibold))
+          Text(timerLabels[timerIndex])
+            .font(MonitorTheme.font(9.5, weight: .semibold))
+        }
+        .foregroundStyle(timerIndex > 0 ? dialAccent : .white.opacity(0.75))
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(.ultraThinMaterial, in: Capsule())
+      }
+      .buttonStyle(MonitorButtonStyle())
+      .accessibilityIdentifier("javity.timer")
+
+      // Flash (0x500c)
+      Button {
+        flashIndex = (flashIndex + 1) % flashLabels.count
+        session.record(.command(.stepProperty(code: 0x500c, increment: true)))
+      } label: {
+        HStack(spacing: 4) {
+          Image(systemName: flashIndex == 0 ? "bolt.slash" : "bolt.fill")
+            .font(.system(size: 11, weight: .semibold))
+          Text(flashLabels[flashIndex])
+            .font(MonitorTheme.font(9.5, weight: .semibold))
+        }
+        .foregroundStyle(flashIndex > 0 ? dialAccent : .white.opacity(0.75))
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(.ultraThinMaterial, in: Capsule())
+      }
+      .buttonStyle(MonitorButtonStyle())
+      .accessibilityIdentifier("javity.flash")
+
+      // AF Unlock (0x9027) when a touch-AF point is set
+      if screen.focusPoint != nil {
+        Button {
+          session.record(.command(.unlockFocus))
+        } label: {
+          Text("AF CLR")
+            .font(MonitorTheme.font(9, weight: .semibold))
+            .tracking(0.6)
+            .foregroundStyle(dialAccent)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(.ultraThinMaterial, in: Capsule())
+        }
+        .buttonStyle(MonitorButtonStyle())
+        .accessibilityIdentifier("javity.afUnlock")
+      }
+    }
+  }
+
+  /// Authentic Fujifilm 2×4 Q-Menu tile grid in the lower deck (never obscures the picture).
+  private var qMenuGrid: some View {
+    let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
+    return LazyVGrid(columns: columns, spacing: 8) {
+      qTile(title: "FILM", value: activeFilmSim.code, active: true, tint: activeFilmSim.swatch) {
+        filmSimIndex = (filmSimIndex + 1) % FilmSimPreset.all.count
+        session.record(.command(.stepProperty(code: 0xd001, increment: true)))
+      }
+      qTile(title: "TIMER", value: timerLabels[timerIndex], active: timerIndex > 0) {
+        timerIndex = (timerIndex + 1) % timerLabels.count
+        session.record(.command(.stepProperty(code: 0x5012, increment: true)))
+      }
+      qTile(title: "FLASH", value: flashLabels[flashIndex], active: flashIndex > 0) {
+        flashIndex = (flashIndex + 1) % flashLabels.count
+        session.record(.command(.stepProperty(code: 0x500c, increment: true)))
+      }
+      qTile(title: "AF", value: screen.focusPoint == nil ? "MULTI" : "CLEAR", active: screen.focusPoint != nil) {
+        session.record(.command(.unlockFocus))
+      }
+      qTile(title: "GRID", value: gridEnabled ? "3×3" : "OFF", active: gridEnabled) {
+        gridEnabled.toggle()
+      }
+      qTile(title: "HISTO", value: frameBuffer.policy.histogram ? "ON" : "OFF", active: frameBuffer.policy.histogram) {
+        frameBuffer.policy.histogram.toggle()
+      }
+      qTile(title: "PEAK", value: frameBuffer.policy.image.peaking ? "ON" : "OFF", active: frameBuffer.policy.image.peaking) {
+        frameBuffer.policy.image.peaking.toggle()
+      }
+      qTile(title: "ZEBRA", value: frameBuffer.policy.image.zebra ? "ON" : "OFF", active: frameBuffer.policy.image.zebra) {
+        frameBuffer.policy.image.zebra.toggle()
+      }
+    }
+    .padding(10)
+    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+    .overlay(
+      RoundedRectangle(cornerRadius: 16)
+        .stroke(Color.white.opacity(0.12), lineWidth: 0.75)
+    )
+    .accessibilityIdentifier("javity.qMenu")
+  }
+
+  private func qTile(
+    title: String,
+    value: String,
+    active: Bool,
+    tint: Color? = nil,
+    action: @escaping () -> Void
+  ) -> some View {
+    let accent = tint ?? dialAccent
+    return Button(action: action) {
+      VStack(spacing: 4) {
+        Text(title)
+          .font(MonitorTheme.font(8.5, weight: .semibold))
+          .tracking(0.8)
+          .foregroundStyle(.white.opacity(0.55))
+        Text(value)
+          .font(MonitorTheme.font(11.5, weight: .bold))
+          .foregroundStyle(active ? accent : .white.opacity(0.85))
+          .lineLimit(1)
+      }
+      .frame(maxWidth: .infinity)
+      .padding(.vertical, 10)
+      .background(
+        active ? accent.opacity(0.14) : Color.white.opacity(0.05),
+        in: RoundedRectangle(cornerRadius: 10)
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 10)
+          .stroke(active ? accent.opacity(0.45) : Color.white.opacity(0.08), lineWidth: 0.75)
+      )
+    }
+    .buttonStyle(MonitorButtonStyle())
   }
 
   // MARK: - Viewfinder
@@ -458,10 +677,10 @@ struct JavityRecordView: View {
     .contentShape(Rectangle())
     .gesture(
       SpatialTapGesture().onEnded { value in
-        if selectedControlCode != nil || showAssistsTray {
+        if selectedControlCode != nil || showQMenu {
           withAnimation(.easeOut(duration: 0.14)) {
             selectedControlCode = nil
-            showAssistsTray = false
+            showQMenu = false
           }
           return
         }
@@ -559,13 +778,9 @@ struct JavityRecordView: View {
     let arm: CGFloat = 10
     return Canvas { ctx, rect in
       var p = Path()
-      // Top-left
       p.move(to: CGPoint(x: 0, y: arm)); p.addLine(to: .zero); p.addLine(to: CGPoint(x: arm, y: 0))
-      // Top-right
       p.move(to: CGPoint(x: rect.width - arm, y: 0)); p.addLine(to: CGPoint(x: rect.width, y: 0)); p.addLine(to: CGPoint(x: rect.width, y: arm))
-      // Bottom-left
       p.move(to: CGPoint(x: 0, y: rect.height - arm)); p.addLine(to: CGPoint(x: 0, y: rect.height)); p.addLine(to: CGPoint(x: arm, y: rect.height))
-      // Bottom-right
       p.move(to: CGPoint(x: rect.width - arm, y: rect.height)); p.addLine(to: CGPoint(x: rect.width, y: rect.height)); p.addLine(to: CGPoint(x: rect.width, y: rect.height - arm))
       ctx.stroke(p, with: .color(dialAccent), lineWidth: 2)
     }
@@ -573,45 +788,108 @@ struct JavityRecordView: View {
     .position(x: x, y: y)
   }
 
-  // MARK: - Video Mode Scopes & False Color Legend
+  // MARK: - Video Mode Scopes & 1-Tap Cinema Assist Ribbon
 
   private var hasActiveVideoScopes: Bool {
     let p = frameBuffer.policy
-    return p.waveform || p.histogram || p.trafficLights
+    return p.waveform || p.parade || p.histogram || p.vectorscope || p.trafficLights
   }
 
   private func portraitVideoScopeBand(totalWidth: CGFloat) -> some View {
     let p = frameBuffer.policy
-    let count = (p.waveform ? 1 : 0) + (p.histogram ? 1 : 0) + (p.trafficLights ? 1 : 0)
+    var items: [String] = []
+    if p.waveform { items.append("wave") }
+    if p.parade { items.append("parade") }
+    if p.histogram { items.append("histo") }
+    if p.vectorscope { items.append("vect") }
+    if p.trafficLights { items.append("tl") }
+    let visible = Array(items.prefix(3))
     let gap: CGFloat = 8
-    let panelW = floor((totalWidth - gap * CGFloat(max(count - 1, 0))) / CGFloat(max(count, 1)))
+    let panelW = floor((totalWidth - gap * CGFloat(max(visible.count - 1, 0))) / CGFloat(max(visible.count, 1)))
     let panelH: CGFloat = 86
     let size = CGSize(width: panelW, height: panelH)
 
     return HStack(spacing: gap) {
-      if p.waveform {
-        waveformPlate(size: size)
-      }
-      if p.histogram {
-        MonitorScopePanelPlate(title: "HISTO", chip: "RGBL", size: size) {
-          MonitorHistogramScopePlot(
-            display: frameBuffer.scopeBundle.histogramDisplay,
-            traffic: frameBuffer.scopeBundle.traffic,
-            showTrafficLights: false,
-            axis: frameBuffer.scopeBundle.levelAxis
-          )
+      ForEach(visible, id: \.self) { id in
+        switch id {
+        case "wave":
+          waveformPlate(size: size)
+        case "parade":
+          MonitorScopePanelPlate(title: "PARADE", chip: "RGB", size: size) {
+            MonitorWaveformScopePlot(
+              samples: frameBuffer.scopeBundle.samples,
+              trail: frameBuffer.scopeBundle.trailSamples,
+              mode: .parade(.rgb),
+              axis: frameBuffer.scopeBundle.levelAxis
+                ?? ScopeLevelAxis(transfer: frameBuffer.scopeBundle.transfer, clipByte: frameBuffer.scopeBundle.clipByte),
+              revision: frameBuffer.scopeRevision,
+              intensity: 1,
+              size: size
+            )
+          }
+          .frame(width: panelW, height: panelH)
+        case "histo":
+          MonitorScopePanelPlate(title: "HISTO", chip: "RGBL", size: size) {
+            MonitorHistogramScopePlot(
+              display: frameBuffer.scopeBundle.histogramDisplay,
+              traffic: frameBuffer.scopeBundle.traffic,
+              showTrafficLights: false,
+              axis: frameBuffer.scopeBundle.levelAxis
+            )
+          }
+          .frame(width: panelW, height: panelH)
+        case "vect":
+          MonitorScopePanelPlate(title: "VECT", chip: "709", size: size) {
+            MonitorVectorscopeScopePlot(
+              points: frameBuffer.scopeBundle.vectorscopePoints,
+              trail: frameBuffer.scopeBundle.trailVectorscopePoints,
+              revision: frameBuffer.scopeRevision
+            )
+          }
+          .frame(width: panelW, height: panelH)
+        default:
+          MonitorScopePanelPlate(title: "TL", chip: "", size: size) {
+            MonitorTrafficLightsMeter(reading: frameBuffer.scopeBundle.traffic)
+              .padding(.top, 16)
+              .padding(.horizontal, 6)
+              .padding(.bottom, 6)
+          }
+          .frame(width: panelW, height: panelH)
         }
-        .frame(width: panelW, height: panelH)
       }
-      if p.trafficLights {
-        MonitorScopePanelPlate(title: "TL", chip: "", size: size) {
-          MonitorTrafficLightsMeter(reading: frameBuffer.scopeBundle.traffic)
-            .padding(.top, 16)
-            .padding(.horizontal, 6)
-            .padding(.bottom, 6)
+    }
+  }
+
+  /// Always-visible 1-tap cinema assist ribbon in Video mode — zero buried menus for video shooters.
+  private var cinemaAssistRibbon: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 6) {
+        assistChip("FALSE", active: frameBuffer.policy.image.falseColor) {
+          frameBuffer.policy.image.falseColor.toggle()
         }
-        .frame(width: panelW, height: panelH)
+        assistChip("PEAK", active: frameBuffer.policy.image.peaking) {
+          frameBuffer.policy.image.peaking.toggle()
+        }
+        assistChip("ZEBRA", active: frameBuffer.policy.image.zebra) {
+          frameBuffer.policy.image.zebra.toggle()
+        }
+        assistChip("2.39:1", active: guidesEnabled) {
+          guidesEnabled.toggle()
+        }
+        assistChip("WAVE", active: frameBuffer.policy.waveform) {
+          frameBuffer.policy.waveform.toggle()
+        }
+        assistChip("PARADE", active: frameBuffer.policy.parade) {
+          frameBuffer.policy.parade.toggle()
+        }
+        assistChip("VECT", active: frameBuffer.policy.vectorscope) {
+          frameBuffer.policy.vectorscope.toggle()
+        }
+        assistChip("TL", active: frameBuffer.policy.trafficLights) {
+          frameBuffer.policy.trafficLights.toggle()
+        }
       }
+      .padding(.horizontal, 4)
     }
   }
 
@@ -694,7 +972,7 @@ struct JavityRecordView: View {
     return MonitorFalseColorReference(values: values, inspector: false)
   }
 
-  // MARK: - Exposure Dial Strip & Step Bar
+  // MARK: - Exposure Dial Strip & Tactile Knurled Dial Wheel
 
   private var exposureStrip: some View {
     HStack(spacing: 4) {
@@ -703,7 +981,7 @@ struct JavityRecordView: View {
         Button {
           withAnimation(.easeOut(duration: 0.16)) {
             selectedControlCode = selected ? nil : control.code
-            if selectedControlCode != nil { showAssistsTray = false }
+            if selectedControlCode != nil { showQMenu = false }
           }
         } label: {
           VStack(spacing: 2) {
@@ -736,62 +1014,110 @@ struct JavityRecordView: View {
     )
   }
 
-  private func stepBar(for control: RecordControl) -> some View {
-    HStack(spacing: 12) {
-      Text(control.label.uppercased())
-        .font(MonitorTheme.font(9.5, weight: .semibold))
-        .tracking(1.0)
-        .foregroundStyle(.white.opacity(0.65))
-
-      Spacer()
-
-      if control.writable {
-        Button { sendStep(for: control.code, increment: false) } label: {
-          Image(systemName: "minus")
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: 40, height: 32)
-            .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-        }
-        .buttonStyle(MonitorButtonStyle())
-
+  /// Mechanical notched Fujifilm command dial: drag horizontally for detented clicks, or tap − / +.
+  private func knurledDialWheel(for control: RecordControl) -> some View {
+    VStack(spacing: 8) {
+      HStack {
+        Text(control.label.uppercased())
+          .font(MonitorTheme.font(9.5, weight: .semibold))
+          .tracking(1.1)
+          .foregroundStyle(.white.opacity(0.6))
+        Spacer()
         Text(control.value)
-          .font(MonitorTheme.font(15, weight: .semibold))
+          .font(MonitorTheme.font(16, weight: .bold))
           .monospacedDigit()
           .foregroundStyle(dialAccent)
-          .frame(minWidth: 68)
-
-        Button { sendStep(for: control.code, increment: true) } label: {
-          Image(systemName: "plus")
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: 40, height: 32)
-            .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+        Spacer()
+        Button {
+          withAnimation(.easeOut(duration: 0.14)) { selectedControlCode = nil }
+        } label: {
+          Image(systemName: "xmark")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.white.opacity(0.65))
+            .frame(width: 24, height: 24)
         }
         .buttonStyle(MonitorButtonStyle())
-      } else {
-        Label("\(control.value) · Read-only", systemImage: "lock.fill")
-          .font(MonitorTheme.font(11.5, weight: .medium))
-          .foregroundStyle(.white.opacity(0.6))
       }
 
-      Button {
-        withAnimation(.easeOut(duration: 0.14)) { selectedControlCode = nil }
-      } label: {
-        Image(systemName: "xmark")
-          .font(.system(size: 11, weight: .semibold))
-          .foregroundStyle(.white.opacity(0.65))
-          .frame(width: 28, height: 28)
+      if control.writable {
+        HStack(spacing: 10) {
+          Button { sendStep(for: control.code, increment: false) } label: {
+            Image(systemName: "minus")
+              .font(.system(size: 13, weight: .bold))
+              .foregroundStyle(.white)
+              .frame(width: 34, height: 30)
+              .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+          }
+          .buttonStyle(MonitorButtonStyle())
+
+          // Knurled tick ruler with amber center index needle
+          ZStack {
+            Canvas { ctx, size in
+              let step: CGFloat = 10
+              let center = size.width / 2
+              let phase = dialDragAccum.truncatingRemainder(dividingBy: step)
+              var x = phase
+              while x < size.width {
+                let dist = abs(x - center) / max(center, 1)
+                let isMajor = Int(((x - phase) / step).rounded()) % 3 == 0
+                let h: CGFloat = isMajor ? 16 : 9
+                let y = (size.height - h) / 2
+                var p = Path()
+                p.move(to: CGPoint(x: x, y: y))
+                p.addLine(to: CGPoint(x: x, y: y + h))
+                ctx.stroke(
+                  p,
+                  with: .color(Color.white.opacity(max(0.12, 0.72 * (1 - dist * 0.75)))),
+                  lineWidth: isMajor ? 1.5 : 1)
+                x += step
+              }
+            }
+            .frame(height: 28)
+
+            // Center index needle
+            Capsule()
+              .fill(dialAccent)
+              .frame(width: 2.5, height: 24)
+          }
+          .contentShape(Rectangle())
+          .gesture(
+            DragGesture(minimumDistance: 2)
+              .onChanged { value in
+                let delta = value.translation.width - dialDragAccum
+                let detent: CGFloat = 24
+                if abs(delta) >= detent {
+                  let steps = Int(delta / detent)
+                  dialDragAccum += CGFloat(steps) * detent
+                  sendStep(for: control.code, increment: steps > 0)
+                }
+              }
+              .onEnded { _ in dialDragAccum = 0 }
+          )
+
+          Button { sendStep(for: control.code, increment: true) } label: {
+            Image(systemName: "plus")
+              .font(.system(size: 13, weight: .bold))
+              .foregroundStyle(.white)
+              .frame(width: 34, height: 30)
+              .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+          }
+          .buttonStyle(MonitorButtonStyle())
+        }
+      } else {
+        Label("\(control.value) · Camera dial is read-only", systemImage: "lock.fill")
+          .font(MonitorTheme.font(11.5, weight: .medium))
+          .foregroundStyle(.white.opacity(0.6))
+          .padding(.vertical, 4)
       }
-      .buttonStyle(MonitorButtonStyle())
     }
     .padding(.horizontal, 14)
-    .padding(.vertical, 8)
-    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+    .padding(.vertical, 10)
+    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
     .overlay(
-      RoundedRectangle(cornerRadius: 14)
-        .stroke(dialAccent.opacity(0.35), lineWidth: 0.75)
+      RoundedRectangle(cornerRadius: 16)
+        .stroke(dialAccent.opacity(0.4), lineWidth: 0.75)
     )
+    .accessibilityIdentifier("javity.knurledDial")
   }
 
   private func shortLabel(for control: RecordControl) -> String {
@@ -814,7 +1140,7 @@ struct JavityRecordView: View {
     }
   }
 
-  // MARK: - Mode Switcher, Assists & Trigger Deck
+  // MARK: - Mode Switcher, Q Button & Trigger Deck
 
   private var modeSegmentedPill: some View {
     HStack(spacing: 2) {
@@ -823,7 +1149,10 @@ struct JavityRecordView: View {
         let blocked = screen.isRecording && candidate == .photo
         Button {
           guard !blocked else { return }
-          withAnimation(.easeOut(duration: 0.18)) { mode = candidate }
+          withAnimation(.easeOut(duration: 0.18)) {
+            mode = candidate
+            showQMenu = false
+          }
         } label: {
           Text(candidate.rawValue)
             .font(MonitorTheme.font(10, weight: .semibold))
@@ -846,9 +1175,63 @@ struct JavityRecordView: View {
     .overlay(Capsule().stroke(Color.white.opacity(0.1), lineWidth: 0.75))
   }
 
+  /// Compact vertical mode selector for the landscape right thumb bezel so it never encroaches on the 3:2 picture.
+  private var landscapeModeStack: some View {
+    VStack(spacing: 2) {
+      ForEach(ShootMode.allCases, id: \.self) { candidate in
+        let active = mode == candidate
+        let blocked = screen.isRecording && candidate == .photo
+        Button {
+          guard !blocked else { return }
+          withAnimation(.easeOut(duration: 0.18)) {
+            mode = candidate
+            showQMenu = false
+          }
+        } label: {
+          Text(candidate.rawValue)
+            .font(MonitorTheme.font(9.5, weight: .semibold))
+            .tracking(1.0)
+            .foregroundStyle(active ? .black : .white.opacity(blocked ? 0.3 : 0.75))
+            .frame(width: 62)
+            .padding(.vertical, 6)
+            .background(
+              active ? (candidate == .video ? MonitorTheme.recording : dialAccent) : Color.clear,
+              in: Capsule()
+            )
+        }
+        .buttonStyle(MonitorButtonStyle())
+        .disabled(blocked)
+        .accessibilityIdentifier("javity.mode.\(candidate.rawValue.lowercased())")
+      }
+    }
+    .padding(3)
+    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.1), lineWidth: 0.75))
+  }
+
   private var portraitTriggerDeck: some View {
     HStack {
-      assistsToggleButton
+      if mode == .photo {
+        qMenuToggleButton
+      } else {
+        // In Video mode, quick-toggle Film Sim / LUT or Waveform right beside the record lamp.
+        Button {
+          frameBuffer.policy.image.falseColor.toggle()
+        } label: {
+          Text("FC")
+            .font(MonitorTheme.font(12, weight: .bold))
+            .foregroundStyle(frameBuffer.policy.image.falseColor ? .black : .white)
+            .frame(width: 48, height: 48)
+            .background(
+              frameBuffer.policy.image.falseColor ? dialAccent : Color.white.opacity(0.1),
+              in: Circle()
+            )
+            .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
+        }
+        .buttonStyle(MonitorButtonStyle())
+        .accessibilityLabel("Toggle False Color")
+        .accessibilityIdentifier("javity.quickFalseColor")
+      }
       Spacer()
       primaryTriggerButton(diameter: 74)
       Spacer()
@@ -856,27 +1239,25 @@ struct JavityRecordView: View {
     }
   }
 
-  private var assistsToggleButton: some View {
-    let anyActive = frameBuffer.policy.image.falseColor || frameBuffer.policy.image.peaking
-      || frameBuffer.policy.image.zebra || guidesEnabled
-    return Button {
+  private var qMenuToggleButton: some View {
+    Button {
       withAnimation(.easeOut(duration: 0.16)) {
-        showAssistsTray.toggle()
-        if showAssistsTray { selectedControlCode = nil }
+        showQMenu.toggle()
+        if showQMenu { selectedControlCode = nil }
       }
     } label: {
-      Image(systemName: "slider.horizontal.3")
-        .font(.system(size: 18, weight: .medium))
-        .foregroundStyle(showAssistsTray || anyActive ? dialAccent : .white)
+      Text("Q")
+        .font(MonitorTheme.font(16, weight: .bold))
+        .foregroundStyle(showQMenu ? .black : .white)
         .frame(width: 48, height: 48)
-        .background(.ultraThinMaterial, in: Circle())
+        .background(showQMenu ? dialAccent : Color.white.opacity(0.1), in: Circle())
         .overlay(
-          Circle().stroke(showAssistsTray ? dialAccent.opacity(0.6) : Color.white.opacity(0.12), lineWidth: 1)
+          Circle().stroke(showQMenu ? dialAccent : Color.white.opacity(0.16), lineWidth: 1)
         )
     }
     .buttonStyle(MonitorButtonStyle())
-    .accessibilityLabel("Assists")
-    .accessibilityIdentifier("javity.assists")
+    .accessibilityLabel("Quick Menu")
+    .accessibilityIdentifier("javity.qButton")
   }
 
   /// Primary trigger adapts cleanly to Photo (tactile mechanical shutter) vs Video (OpenCine record lamp).
@@ -917,6 +1298,7 @@ struct JavityRecordView: View {
       guard !screen.isRecording else { return }
       if mode == .photo {
         mode = .video
+        showQMenu = false
         session.record(.command(.toggleMovie))
       } else {
         triggerStill()
@@ -954,43 +1336,6 @@ struct JavityRecordView: View {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
       withAnimation(.easeOut(duration: 0.18)) { shutterFlash = false }
     }
-  }
-
-  private var assistsTray: some View {
-    ScrollView(.horizontal, showsIndicators: false) {
-      HStack(spacing: 6) {
-        if mode == .video {
-          assistChip("WAVE", active: frameBuffer.policy.waveform) {
-            frameBuffer.policy.waveform.toggle()
-          }
-          assistChip("TL", active: frameBuffer.policy.trafficLights) {
-            frameBuffer.policy.trafficLights.toggle()
-          }
-        }
-        assistChip("HIST", active: frameBuffer.policy.histogram) {
-          frameBuffer.policy.histogram.toggle()
-        }
-        assistChip("PEAK", active: frameBuffer.policy.image.peaking) {
-          frameBuffer.policy.image.peaking.toggle()
-        }
-        assistChip("ZEBRA", active: frameBuffer.policy.image.zebra) {
-          frameBuffer.policy.image.zebra.toggle()
-        }
-        assistChip("FALSE", active: frameBuffer.policy.image.falseColor) {
-          frameBuffer.policy.image.falseColor.toggle()
-        }
-        assistChip("GRID", active: gridEnabled) {
-          gridEnabled.toggle()
-        }
-        assistChip("2.39", active: guidesEnabled) {
-          guidesEnabled.toggle()
-        }
-      }
-      .padding(.horizontal, 8)
-      .padding(.vertical, 6)
-    }
-    .background(.ultraThinMaterial, in: Capsule())
-    .overlay(Capsule().stroke(Color.white.opacity(0.1), lineWidth: 0.75))
   }
 
   private func assistChip(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
