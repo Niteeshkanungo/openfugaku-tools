@@ -24,7 +24,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>0.1</string>
 	<key>CFBundleVersion</key>
-	<string>27</string>
+	<string>28</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Control your connected Fujifilm camera and read photographs over USB.</string>
 	<key>NSLocalNetworkUsageDescription</key>
