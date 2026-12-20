@@ -7,13 +7,19 @@ struct CojexRecordView: View {
   @EnvironmentObject private var session: Session
 
   var body: some View {
-    TwinShutter(
-      screen: session.view.record, aspect: frameBuffer.sourceAspect,
-      live: frameBuffer.hasFrame, fps: frameBuffer.frameRate,
-      peaking: $frameBuffer.policy.image.peaking, zebra: $frameBuffer.policy.image.zebra,
-      send: session.send, adjust: session.stepRecordControl
-    ) {
-      RecordLivePicture(frameBuffer: frameBuffer)
+    GeometryReader { proxy in
+      let safe = proxy.safeAreaInsets
+      TwinShutter(
+        screen: session.view.record, aspect: frameBuffer.sourceAspect, safe: safe,
+        live: frameBuffer.hasFrame, fps: frameBuffer.frameRate,
+        peaking: $frameBuffer.policy.image.peaking, zebra: $frameBuffer.policy.image.zebra,
+        send: session.send, adjust: session.stepRecordControl
+      ) {
+        RecordLivePicture(frameBuffer: frameBuffer)
+      }
+      .frame(width: proxy.size.width + safe.leading + safe.trailing,
+             height: proxy.size.height + safe.top + safe.bottom)
+      .offset(x: -safe.leading, y: -safe.top)
     }
     .statusBarHidden()
     .persistentSystemOverlays(.hidden)
@@ -25,6 +31,7 @@ struct CojexRecordView: View {
 private struct TwinShutter<Picture: View>: View {
   let screen: RecordScreen
   let aspect: CGFloat
+  let safe: EdgeInsets
   let live: Bool
   let fps: Double?
   @Binding var peaking: Bool
@@ -47,40 +54,48 @@ private struct TwinShutter<Picture: View>: View {
 
   var body: some View {
     GeometryReader { proxy in
-      let wide = proxy.size.width > proxy.size.height
-      let compact = proxy.size.height < (wide ? 375 : 680)
-      let portraitHeight = min(proxy.size.width / max(aspect, 0.1),
-                               max(0, proxy.size.height - (compact ? 310 : 382)))
-      VStack(spacing: 0) {
-        header
-        // Keep one MTKView attached to the presenter as the controls move around it.
-        HStack(spacing: 6) {
-          if wide { settings(vertical: true).frame(width: 86) }
-          finder
-            .frame(maxHeight: wide ? .infinity : portraitHeight)
-            .overlay(alignment: .bottom) {
-              if wide, selected != nil, let current {
-                wheel(current).background(ink.opacity(0.92), in: Capsule()).padding(10)
-              }
+      // Fit the source against the entire display. Only controls observe the safe area.
+      let size = proxy.size
+      let wide = size.width > size.height
+      let ratio = aspect > 0 ? aspect : 1
+      let width = min(size.width, size.height * ratio)
+      let height = width / ratio
+      let top = wide ? (size.height - height) / 2 : min(safe.top + 48, size.height - height)
+      let remaining = size.height - safe.bottom - top - height
+
+      ZStack {
+        // Keep the same Metal surface mounted as the controls move around it.
+        finder
+          .frame(width: width, height: height)
+          .position(x: size.width / 2, y: top + height / 2)
+
+        if wide {
+          landscape(size: size, margin: (size.width - width) / 2)
+        } else {
+          VStack(spacing: 0) {
+            header.background(ink.opacity(0.8))
+            Spacer(minLength: 0)
+            VStack(spacing: 0) {
+              if remaining >= 280 { tools }
+              Spacer(minLength: 0)
+              settings(vertical: false)
+              if let current { wheel(current).padding(.horizontal, 14) }
+              Spacer(minLength: 0)
+              releases(vertical: false, compact: remaining < 320)
+              Spacer(minLength: 0)
             }
-          if wide { releases(vertical: true, compact: compact).frame(width: 92) }
-        }
-        if !wide {
-          tools
-          Spacer(minLength: 0)
-          settings(vertical: false)
-          if let current { wheel(current).padding(.horizontal, 14) }
-          Spacer(minLength: 0)
-          releases(vertical: false, compact: compact)
-          Spacer(minLength: 0)
+            .frame(height: max(212, remaining))
+            .background(ink.opacity(0.8))
+          }
+          .padding(safe)
         }
       }
-      .frame(width: proxy.size.width, height: proxy.size.height)
+      .frame(width: size.width, height: size.height)
       .overlay(alignment: .top) {
         if let error = screen.error {
           Text(error).font(.callout).padding(10)
             .background(ink.opacity(0.94), in: RoundedRectangle(cornerRadius: 10))
-            .padding(.top, 44).allowsHitTesting(false)
+            .padding(.top, safe.top + 44).allowsHitTesting(false)
         }
       }
     }
@@ -92,40 +107,90 @@ private struct TwinShutter<Picture: View>: View {
     }
   }
 
+  private func landscape(size: CGSize, margin: CGFloat) -> some View {
+    let room = margin - max(safe.leading, safe.trailing)
+    let rail = min(96, max(52, room))
+    let compact = rail < 80 || size.height - safe.top - safe.bottom < 380
+    let plate = room < rail ? ink.opacity(0.72) : Color.clear
+    return ZStack(alignment: .bottom) {
+      HStack(spacing: 0) {
+        VStack(spacing: 0) {
+          close
+          camera
+          settings(vertical: true)
+          options
+        }
+        .frame(width: rail)
+        .background(plate, in: RoundedRectangle(cornerRadius: 16))
+        Spacer(minLength: 0)
+        VStack(spacing: 0) {
+          readout.frame(height: 40)
+          releases(vertical: true, compact: compact, limit: rail - 4)
+        }
+        .frame(width: rail)
+        .background(plate, in: RoundedRectangle(cornerRadius: 16))
+      }
+      if selected != nil, let current {
+        wheel(current)
+          .background(ink.opacity(0.92), in: Capsule())
+          .padding(.horizontal, rail + 8)
+          .padding(.bottom, 10)
+      }
+    }
+    .font(.system(size: 13, weight: .semibold))
+    .padding(safe)
+  }
+
   private var header: some View {
     HStack(spacing: 4) {
-      Button { send(.navigate(.camera)) } label: { icon("xmark") }
-        .accessibilityLabel("Close monitor")
-        .disabled(screen.isRecording)
-      HStack(spacing: 6) {
-        Circle().fill(screen.canShoot ? Color.mint : .gray).frame(width: 7, height: 7)
-        Text(screen.camera ?? "Camera").lineLimit(1).minimumScaleFactor(0.7)
-      }
+      close
+      camera
       Spacer(minLength: 140)
-      if screen.isRecording {
-        Text(String(format: "%02d:%02d", screen.recordingSeconds / 60, screen.recordingSeconds % 60))
-          .monospacedDigit().foregroundStyle(.white).minimumScaleFactor(0.7).lineLimit(1)
-          .padding(.horizontal, 7).padding(.vertical, 4)
-          .background(Color(red: 0.78, green: 0.09, blue: 0.12), in: Capsule())
-      } else if let fps, live && screen.canShoot {
-        Text("\(Int(fps.rounded())) FPS").monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-          .foregroundStyle(.white.opacity(0.7))
-      }
-      Menu {
-        if screen.canStop {
-          Button("Disconnect", systemImage: "wifi.slash", role: .destructive) { send(.record(.stop)) }
-            .disabled(screen.isRecording)
-        }
-        Toggle("Grid", isOn: $grid)
-        Toggle("Focus peaking", isOn: $peaking)
-        Toggle("Zebras", isOn: $zebra)
-      } label: { icon("ellipsis.circle") }
-      .fixedSize()
-      .accessibilityLabel("Monitor options")
+      readout
+      options
     }
     .font(.system(size: 13, weight: .semibold))
     .padding(.horizontal, 4)
     .frame(height: 48)
+  }
+
+  private var close: some View {
+    Button { send(.navigate(.camera)) } label: { icon("xmark") }
+      .accessibilityLabel("Close monitor")
+      .disabled(screen.isRecording)
+  }
+
+  private var camera: some View {
+    HStack(spacing: 6) {
+      Circle().fill(screen.canShoot ? Color.mint : .gray).frame(width: 7, height: 7)
+      Text(screen.camera ?? "Camera").lineLimit(1).minimumScaleFactor(0.7)
+    }
+  }
+
+  @ViewBuilder private var readout: some View {
+    if screen.isRecording {
+      Text(String(format: "%02d:%02d", screen.recordingSeconds / 60, screen.recordingSeconds % 60))
+        .monospacedDigit().foregroundStyle(.white).minimumScaleFactor(0.7).lineLimit(1)
+        .padding(.horizontal, 7).padding(.vertical, 4)
+        .background(Color(red: 0.78, green: 0.09, blue: 0.12), in: Capsule())
+    } else if let fps, live && screen.canShoot {
+      Text("\(Int(fps.rounded())) FPS").monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+        .foregroundStyle(.white.opacity(0.7))
+    }
+  }
+
+  private var options: some View {
+    Menu {
+      if screen.canStop {
+        Button("Disconnect", systemImage: "wifi.slash", role: .destructive) { send(.record(.stop)) }
+          .disabled(screen.isRecording)
+      }
+      Toggle("Grid", isOn: $grid)
+      Toggle("Focus peaking", isOn: $peaking)
+      Toggle("Zebras", isOn: $zebra)
+    } label: { icon("ellipsis.circle") }
+    .fixedSize()
+    .accessibilityLabel("Monitor options")
   }
 
   private func icon(_ name: String) -> some View {
@@ -136,8 +201,8 @@ private struct TwinShutter<Picture: View>: View {
   private var finder: some View {
     GeometryReader { proxy in
       let size = proxy.size
-      let width = min(size.width, size.height * aspect)
-      let height = width / max(0.1, aspect)
+      let width = size.width
+      let height = size.height
       ZStack {
         if live && !screen.canStart && screen.phase != .connecting {
           picture()
@@ -323,8 +388,8 @@ private struct TwinShutter<Picture: View>: View {
     .sensoryFeedback(.selection, trigger: control.value)
   }
 
-  private func releases(vertical: Bool, compact: Bool) -> some View {
-    let diameter: CGFloat = compact ? 60 : 76
+  private func releases(vertical: Bool, compact: Bool, limit: CGFloat = 76) -> some View {
+    let diameter = min(limit, compact ? 60 : 76)
     let stack = vertical ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
     return stack {
       Button { send(.navigate(.review)) } label: { icon("photo.on.rectangle") }

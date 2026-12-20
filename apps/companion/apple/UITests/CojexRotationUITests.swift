@@ -28,6 +28,16 @@ import XCTest
         visible = Self.hasScene(finder.screenshot().image)
       } while !visible && ContinuousClock.now < deadline
       XCTAssertTrue(visible, "Missing Studio picture after rotating to \(orientation)")
+      // The Gijón Studio source is 1536 × 1024. No header, rail or safe-area
+      // inset should reduce the aspect-fit rectangle, even mid-rotation.
+      let display = app.frame
+      let width = min(display.width, display.height * 1.5)
+      XCTAssertEqual(finder.frame.width, width, accuracy: 1)
+      XCTAssertEqual(finder.frame.height, width / 1.5, accuracy: 1)
+      XCTAssertEqual(finder.frame.midX, display.midX, accuracy: 1)
+      if orientation.isLandscape {
+        XCTAssertEqual(finder.frame.midY, display.midY, accuracy: 1)
+      }
       let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
       shot.name = "Cojex-\(orientation.isLandscape ? "landscape" : "portrait")"
       shot.lifetime = .keepAlways
