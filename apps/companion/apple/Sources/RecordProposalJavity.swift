@@ -816,13 +816,15 @@ struct JavityRecordView: View {
     HStack(spacing: 2) {
       ForEach(ShootMode.allCases, id: \.self) { candidate in
         let active = mode == candidate
+        let blocked = screen.isRecording && candidate == .photo
         Button {
+          guard !blocked else { return }
           withAnimation(.easeOut(duration: 0.18)) { mode = candidate }
         } label: {
           Text(candidate.rawValue)
             .font(MonitorTheme.font(10, weight: .semibold))
             .tracking(1.1)
-            .foregroundStyle(active ? .black : .white.opacity(0.75))
+            .foregroundStyle(active ? .black : .white.opacity(blocked ? 0.3 : 0.75))
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
             .background(
@@ -831,6 +833,7 @@ struct JavityRecordView: View {
             )
         }
         .buttonStyle(MonitorButtonStyle())
+        .disabled(blocked)
         .accessibilityIdentifier("javity.mode.\(candidate.rawValue.lowercased())")
       }
     }
@@ -907,6 +910,7 @@ struct JavityRecordView: View {
   /// Peer quick-action beside the primary trigger: instant Video Roll from Photo mode, or Still Grab from Video mode.
   private var peerQuickActionButton: some View {
     Button {
+      guard !screen.isRecording else { return }
       if mode == .photo {
         mode = .video
         session.record(.command(.toggleMovie))
@@ -934,8 +938,8 @@ struct JavityRecordView: View {
       }
     }
     .buttonStyle(MonitorButtonStyle())
-    .disabled(!screen.canShoot || (mode == .video && screen.isRecording))
-    .opacity(screen.canShoot && !(mode == .video && screen.isRecording) ? 1 : 0.35)
+    .disabled(!screen.canShoot || screen.isRecording)
+    .opacity(screen.canShoot && !screen.isRecording ? 1 : 0.35)
     .accessibilityLabel(mode == .photo ? "Quick record video" : "Take still photo")
     .accessibilityIdentifier("javity.peerTrigger")
   }
