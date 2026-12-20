@@ -706,7 +706,8 @@ struct RecordView: View {
           baseSize: scope.baseSize,
           preferredSize: preferred,
           center: scopeCenters[scope] ?? seat?.center
-            ?? defaultCenter(scope, size: preferred, picture: picture),
+            ?? defaultCenter(
+              scope, size: preferred, picture: picture, statusBottom: field.status.cgRect.maxY),
           scale: scale,
           canvas: canvas,
           movementBounds: bounds,
@@ -767,7 +768,10 @@ struct RecordView: View {
   }
 
   /// Unmoved landscape scopes start at the picture's corners, as the shipped monitor seats them.
-  private func defaultCenter(_ scope: ScopeID, size: CGSize, picture: CGRect) -> CGPoint {
+  /// Traffic lights sit at the left edge, between the status row and the histogram.
+  private func defaultCenter(
+    _ scope: ScopeID, size: CGSize, picture: CGRect, statusBottom: CGFloat
+  ) -> CGPoint {
     let inset: CGFloat = 10
     let left = picture.minX + inset + size.width / 2
     let right = picture.maxX - inset - size.width / 2
@@ -778,7 +782,11 @@ struct RecordView: View {
     case .waveform: CGPoint(x: right, y: bottom)
     case .parade: CGPoint(x: right, y: top)
     case .vectorscope: CGPoint(x: left, y: top)
-    case .traffic: CGPoint(x: left, y: picture.midY)
+    case .traffic:
+      CGPoint(
+        x: left,
+        y: (max(picture.minY, statusBottom) + inset + picture.maxY - 2 * inset
+          - ScopeID.histogram.baseSize.height) / 2)
     }
   }
 
