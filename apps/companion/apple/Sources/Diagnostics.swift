@@ -309,6 +309,7 @@ extension CompanionTypes.Effect {
     case .read: return "Effect.read"
     case .authorize: return "Effect.authorize"
     case .device(let x): return x.diagnosticName
+    case .record: return "Effect.record"
     case .file: return "Effect.file"
     case .asset: return "Effect.asset"
     }

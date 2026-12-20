@@ -93,11 +93,7 @@ struct Root: View {
       }
     case .record:
       NavigationStack {
-        ContentUnavailableView(
-          "Live View", systemImage: "camera.viewfinder",
-          description: Text("Remote shooting isn’t available for this connection.")
-        )
-        .navigationTitle(destination.title)
+        RecordView(frameBuffer: session.liveFrame)
       }
     case .review:
       NavigationStack {

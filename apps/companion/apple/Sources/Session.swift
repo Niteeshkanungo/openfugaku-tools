@@ -10,6 +10,8 @@ import SwiftUI
   private let location = LocationAdapter()
   private let runtime = TransferRuntime()
   private var worker: Worker?
+  private var recordWorker: RecordWorker?
+  let liveFrame = LiveFrameBuffer()
   private func updateDestination(hotspot: String) {
     let fallback = "iPhone-" + String(guid.uuidString.prefix(6))
     connect(.destinationDefaults(fallback: fallback, hotspot: hotspot))
@@ -180,6 +182,7 @@ import SwiftUI
   }
 
   func connect(_ input: Connect) { send(.connection(input)) }
+  func record(_ input: RecordInput) { send(.record(input)) }
   func importRecipe(_ url: URL) { Task { recipe(await files.read(url)) } }
   func send(_ event: CompanionTypes.Event) {
     switch event {
@@ -258,6 +261,7 @@ import SwiftUI
           }
         }
       case .device(let device): execute(device)
+      case .record(let effect): executeRecord(effect)
       case .write(let target):
         #if DEBUG
           precondition(studio)
@@ -291,6 +295,42 @@ import SwiftUI
     do { try PairingAnchor().save(.init(guid: guid, receive: enabled)) }
     catch { Diagnostics.shared.record("pairingError", ["code": (error as NSError).code]) }
   }
+  private func executeRecord(_ effect: RecordEffect) {
+    switch effect {
+    case .start(let transport, let wifi, let destination, let camera, let address):
+      requestLocalNetworkAccess()
+      liveFrame.clear()
+      let worker = RecordWorker(frameBuffer: liveFrame) { [weak self] input in
+        DispatchQueue.main.async {
+          guard let self else { return }
+          if case .ended = input {
+            self.recordWorker = nil
+          }
+          self.record(input)
+        }
+      }
+      recordWorker = worker
+      let guid = self.guid
+      DispatchQueue.global(qos: .userInitiated).async {
+        worker.run(
+          transport: transport,
+          wifi: wifi,
+          destination: destination,
+          camera: camera,
+          address: address,
+          guid: guid
+        )
+      }
+    case .stop:
+      recordWorker?.stop()
+    case .command(let command):
+      guard let recordWorker, recordWorker.command(command) else {
+        record(.failed("Camera is busy."))
+        return
+      }
+    }
+  }
+
   private func execute(_ device: Device) {
     switch device {
     case .receive(let request):
