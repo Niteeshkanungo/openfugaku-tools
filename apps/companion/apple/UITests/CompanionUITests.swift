@@ -192,9 +192,17 @@ import XCTest
     let falseColor = app.buttons["False Color"].firstMatch
     XCTAssertTrue(falseColor.waitForExistence(timeout: 5))
     falseColor.tap()
-    sleep(1)
+    sleep(2)
     capture("RecordFalseColor")
     falseColor.tap()
+    let peaking = app.buttons["Focus Peaking"].firstMatch
+    let zebras = app.buttons["Zebras"].firstMatch
+    peaking.tap()
+    zebras.tap()
+    sleep(1)
+    capture("RecordPeakingZebras")
+    peaking.tap()
+    zebras.tap()
     let startRec = app.buttons["Start Recording"].firstMatch
     XCTAssertTrue(startRec.waitForExistence(timeout: 5))
     startRec.tap()
