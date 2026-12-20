@@ -13,6 +13,7 @@ struct CojexRecordView: View {
         screen: session.view.record, aspect: frameBuffer.sourceAspect, safe: safe,
         live: frameBuffer.hasFrame, fps: frameBuffer.frameRate,
         peaking: $frameBuffer.policy.image.peaking, zebra: $frameBuffer.policy.image.zebra,
+        falseColor: $frameBuffer.policy.image.falseColor,
         send: session.send, adjust: session.stepRecordControl
       ) {
         RecordLivePicture(frameBuffer: frameBuffer)
@@ -36,11 +37,15 @@ private struct TwinShutter<Picture: View>: View {
   let fps: Double?
   @Binding var peaking: Bool
   @Binding var zebra: Bool
+  @Binding var falseColor: Bool
   let send: (CompanionTypes.Event) -> Void
   let adjust: (UInt16, Bool) -> Void
   @ViewBuilder let picture: () -> Picture
 
   @State private var grid = false
+  // Remember AF cells, never lens distances or a claim that focus locked.
+  @State private var targets: [String: FocusPoint] = [:]
+  @State private var placing: String?
   @State private var selected: UInt16?
   @State private var detent = 0
   @GestureState private var travel: CGFloat = 0
@@ -76,7 +81,7 @@ private struct TwinShutter<Picture: View>: View {
             header.background(ink.opacity(0.8))
             Spacer(minLength: 0)
             VStack(spacing: 0) {
-              if remaining >= 280 { tools }
+              tools
               Spacer(minLength: 0)
               settings(vertical: false)
               if let current { wheel(current).padding(.horizontal, 14) }
@@ -84,7 +89,7 @@ private struct TwinShutter<Picture: View>: View {
               releases(vertical: false, compact: remaining < 320)
               Spacer(minLength: 0)
             }
-            .frame(height: max(212, remaining))
+            .frame(height: max(264, remaining))
             .background(ink.opacity(0.8))
           }
           .padding(safe)
@@ -104,13 +109,18 @@ private struct TwinShutter<Picture: View>: View {
     .buttonStyle(.plain)
     .onChange(of: screen.phase) { _, phase in
       if phase == .idle || phase == .recording { selected = nil }
+      if phase == .idle || phase == .connecting { resetTargets() }
     }
+    .onChange(of: screen.camera) { resetTargets() }
+    .onChange(of: screen.focusColumns) { resetTargets() }
+    .onChange(of: screen.focusRows) { resetTargets() }
   }
 
   private func landscape(size: CGSize, margin: CGFloat) -> some View {
     let room = margin - max(safe.leading, safe.trailing)
     let rail = min(96, max(52, room))
-    let compact = rail < 80 || size.height - safe.top - safe.bottom < 380
+    let available = size.height - safe.top - safe.bottom
+    let compact = rail < 80 || available < 390
     let plate = room < rail ? ink.opacity(0.72) : Color.clear
     return ZStack(alignment: .bottom) {
       HStack(spacing: 0) {
@@ -125,7 +135,9 @@ private struct TwinShutter<Picture: View>: View {
         Spacer(minLength: 0)
         VStack(spacing: 0) {
           readout.frame(height: 40)
-          releases(vertical: true, compact: compact, limit: rail - 4)
+          // Reserve the readout, two targets, unlock button and release labels.
+          releases(vertical: true, compact: compact,
+                   limit: min(rail - 4, max(44, (available - 238) / 2)))
         }
         .frame(width: rail)
         .background(plate, in: RoundedRectangle(cornerRadius: 16))
@@ -163,7 +175,9 @@ private struct TwinShutter<Picture: View>: View {
   private var camera: some View {
     HStack(spacing: 6) {
       Circle().fill(screen.canShoot ? Color.mint : .gray).frame(width: 7, height: 7)
-      Text(screen.camera ?? "Camera").lineLimit(1).minimumScaleFactor(0.7)
+      Text(placing.map { "Set \($0)" } ?? screen.camera ?? "Camera")
+        .foregroundStyle(placing == nil ? .white : gold)
+        .lineLimit(1).minimumScaleFactor(0.7)
     }
   }
 
@@ -174,20 +188,34 @@ private struct TwinShutter<Picture: View>: View {
         .padding(.horizontal, 7).padding(.vertical, 4)
         .background(Color(red: 0.78, green: 0.09, blue: 0.12), in: Capsule())
     } else if let fps, live && screen.canShoot {
-      Text("\(Int(fps.rounded())) FPS").monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+      Text("LV \(Int(fps.rounded()))").monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
         .foregroundStyle(.white.opacity(0.7))
+        .accessibilityLabel("Live view, \(Int(fps.rounded())) frames per second")
     }
   }
 
   private var options: some View {
     Menu {
-      if screen.canStop {
-        Button("Disconnect", systemImage: "wifi.slash", role: .destructive) { send(.record(.stop)) }
-          .disabled(screen.isRecording)
+      Button("Review", systemImage: "photo.on.rectangle") { send(.navigate(.review)) }
+        .disabled(screen.isRecording)
+      if !targets.isEmpty {
+        Button("Clear AF targets", systemImage: "scope") { resetTargets() }
+      }
+      if screen.controls.count > 5 {
+        Section("Camera") {
+          ForEach(screen.controls, id: \.code) { control in
+            Button("\(control.label)  \(control.value)") { selected = control.code }
+          }
+        }
       }
       Toggle("Grid", isOn: $grid)
       Toggle("Focus peaking", isOn: $peaking)
       Toggle("Zebras", isOn: $zebra)
+      Toggle("False color", isOn: $falseColor)
+      if screen.canStop {
+        Button("Disconnect", systemImage: "wifi.slash", role: .destructive) { send(.record(.stop)) }
+          .disabled(screen.isRecording)
+      }
     } label: { icon("ellipsis.circle") }
     .fixedSize()
     .accessibilityLabel("Monitor options")
@@ -227,12 +255,19 @@ private struct TwinShutter<Picture: View>: View {
               func cell(_ value: CGFloat, _ count: UInt8) -> UInt8 {
                 UInt8(max(1, min(Int(count), 1 + Int(value * CGFloat(count)))))
               }
-              send(.record(.command(.focus(
+              let target = FocusPoint(
                 column: cell(point.x / width, screen.focusColumns),
-                row: cell(point.y / height, screen.focusRows)))))
+                row: cell(point.y / height, screen.focusRows))
+              if let placing {
+                // A single grid cell gets one tag, even after moving a target.
+                targets = targets.filter { $0.value != target }
+                targets[placing] = target
+              }
+              focus(target)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Viewfinder")
+            .accessibilityValue(placing.map { "Place AF target \($0)" } ?? "")
             .accessibilityIdentifier("record.viewfinder")
         } else {
           VStack(spacing: 12) {
@@ -273,9 +308,21 @@ private struct TwinShutter<Picture: View>: View {
         }
         context.stroke(thirds, with: .color(.white.opacity(0.55)), lineWidth: 0.6)
       }
-      guard let focus = screen.focusPoint else { return }
       let w = size.width / CGFloat(max(1, screen.focusColumns))
       let h = size.height / CGFloat(max(1, screen.focusRows))
+      for name in ["A", "B"] {
+        guard let target = targets[name] else { continue }
+        let active = target == screen.focusPoint
+        let x = (CGFloat(target.column) - 0.5) * w
+        let y = (CGFloat(target.row) - 0.5) * h
+        let offset = min(19, h * 0.46) + 12
+        let center = CGPoint(x: x, y: y < offset + 10 ? y + offset : y - offset)
+        let tag = CGRect(x: center.x - 9, y: center.y - 9, width: 18, height: 18)
+        context.fill(Path(ellipseIn: tag), with: .color(active ? gold : .black.opacity(0.65)))
+        context.draw(Text(name).font(.system(size: 11, weight: .bold))
+          .foregroundColor(active ? .black : .white), at: center)
+      }
+      guard let focus = screen.focusPoint else { return }
       let x = w * (CGFloat(focus.column) - 0.5)
       let y = h * (CGFloat(focus.row) - 0.5)
       var corners = Path()
@@ -293,12 +340,62 @@ private struct TwinShutter<Picture: View>: View {
     }
   }
 
+  private func resetTargets() {
+    placing = nil
+    targets.removeAll()
+  }
+
+  private func focus(_ point: FocusPoint) {
+    placing = nil
+    send(.record(.command(.focus(column: point.column, row: point.row))))
+  }
+
+  private func targetButton(_ name: String) -> some View {
+    let point = targets[name]
+    let armed = placing == name
+    let active = armed || (point != nil && point == screen.focusPoint)
+    return Button {
+      selected = nil
+      if armed { placing = nil }
+      else if let point { focus(point) }
+      else { placing = name }
+    } label: {
+      HStack(spacing: 3) {
+        Text(name).font(.system(size: 15, weight: .bold))
+        if point == nil || armed {
+          Image(systemName: armed ? "scope" : "plus").font(.system(size: 10, weight: .bold))
+        }
+      }
+      .foregroundStyle(active ? ink : .white)
+      .frame(width: 42, height: 30)
+      .background(active ? gold : Color.white.opacity(0.12), in: Capsule())
+      .frame(width: 44, height: 44).contentShape(Rectangle())
+    }
+    .accessibilityLabel("AF target \(name)")
+    .accessibilityIdentifier("record.target.\(name)")
+    .accessibilityValue(armed ? "Placing" : point.map { "\($0.column), \($0.row)" } ?? "Empty")
+    .accessibilityAddTraits(active ? .isSelected : [])
+    .contextMenu {
+      if point != nil {
+        Button("Move \(name)", systemImage: "scope") { placing = name }
+        Button("Clear \(name)", systemImage: "trash") {
+          placing = nil
+          targets[name] = nil
+        }
+      }
+    }
+    .disabled(!live || !screen.canShoot)
+  }
+
   private var tools: some View {
     HStack(spacing: 4) {
-      Image(systemName: "wifi")
-      Text(screen.transport == .personalHotspot ? "HOTSPOT" : "CAMERA AP")
-        .font(.system(size: 10, weight: .semibold)).tracking(1)
-      Spacer()
+      targetButton("A")
+      targetButton("B")
+      Spacer(minLength: 0)
+      Button { falseColor.toggle() } label: { icon("paintpalette") }
+        .foregroundStyle(falseColor ? gold : .white).accessibilityLabel("False color")
+        .accessibilityIdentifier("record.cojex.falseColor")
+        .accessibilityAddTraits(falseColor ? .isSelected : [])
       Button { grid.toggle() } label: { icon("grid") }
         .foregroundStyle(grid ? gold : .white).accessibilityLabel("Grid")
       Button { peaking.toggle() } label: { icon("viewfinder") }
@@ -307,16 +404,22 @@ private struct TwinShutter<Picture: View>: View {
         .foregroundStyle(zebra ? gold : .white).accessibilityLabel("Zebras")
     }
     .font(.system(size: 13))
-    .padding(.leading, 20).padding(.trailing, 10)
+    .padding(.horizontal, 12)
     .frame(height: 48)
   }
 
   private func settings(vertical: Bool) -> some View {
     let stack = vertical ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+    // Keep targets finger-sized when the camera reports additional settings.
+    var visible = Array(screen.controls.prefix(5))
+    if let current, visible.count == 5, !visible.contains(where: { $0.code == current.code }) {
+      visible[4] = current
+    }
     return stack {
-      ForEach(screen.controls, id: \.code) { control in
+      ForEach(visible, id: \.code) { control in
         let active = (selected != nil || !vertical) && current?.code == control.code
         Button {
+          placing = nil
           selected = selected == control.code && vertical ? nil : control.code
         } label: {
           VStack(spacing: 5) {
@@ -392,8 +495,15 @@ private struct TwinShutter<Picture: View>: View {
     let diameter = min(limit, compact ? 60 : 76)
     let stack = vertical ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
     return stack {
-      Button { send(.navigate(.review)) } label: { icon("photo.on.rectangle") }
-        .disabled(screen.isRecording).accessibilityLabel("Review")
+      if vertical {
+        VStack(spacing: 0) {
+          targetButton("A")
+          targetButton("B")
+        }
+      } else {
+        Button { send(.navigate(.review)) } label: { icon("photo.on.rectangle") }
+          .disabled(screen.isRecording).accessibilityLabel("Review")
+      }
       Spacer(minLength: 0)
       Button {
         shutterPress += 1
@@ -417,6 +527,7 @@ private struct TwinShutter<Picture: View>: View {
         icon(screen.focusPoint == nil ? "scope" : "lock.fill")
       }
       .accessibilityLabel("Unlock focus")
+      .accessibilityIdentifier("record.cojex.unlock")
       .disabled(!screen.canShoot || screen.focusPoint == nil)
     }
     .padding(vertical ? .vertical : .horizontal, compact ? 4 : 16)

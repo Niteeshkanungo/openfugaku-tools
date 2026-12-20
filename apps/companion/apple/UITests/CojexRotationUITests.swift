@@ -2,6 +2,49 @@ import UIKit
 import XCTest
 
 @MainActor final class CojexRotationUITests: XCTestCase {
+  func testRecallTargetsWhileRecording() throws {
+    let device = XCUIDevice.shared
+    device.orientation = .portrait
+    defer { device.orientation = .portrait }
+    let app = XCUIApplication()
+    app.launchArguments = ["-Studio", "success", "-RecordProposal", "cojex"]
+    app.launch()
+    let record = app.tabBars.buttons["Record"].firstMatch
+    XCTAssertTrue(record.waitForExistence(timeout: 10))
+    record.tap()
+    let finder = app.descendants(matching: .any)["record.viewfinder"].firstMatch
+    XCTAssertTrue(finder.waitForExistence(timeout: 5))
+    let a = app.buttons["record.target.A"]
+    let b = app.buttons["record.target.B"]
+    let color = app.buttons["record.cojex.falseColor"]
+    color.tap()
+    XCTAssertTrue(color.isSelected)
+    color.tap()
+    XCTAssertFalse(color.isSelected)
+    a.tap()
+    finder.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5)).tap()
+    XCTAssertEqual(a.value as? String, "4, 4")
+    b.tap()
+    finder.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5)).tap()
+    XCTAssertEqual(b.value as? String, "10, 4")
+    XCTAssertTrue(b.isSelected)
+    device.orientation = .landscapeLeft
+    XCTAssertTrue(a.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    let movie = app.buttons["record.movie"]
+    movie.tap()
+    XCTAssertTrue(movie.wait(for: \.label, toEqual: "Stop recording", timeout: 5))
+    a.tap()
+    XCTAssertTrue(a.isSelected)
+    XCTAssertFalse(b.isSelected)
+    app.buttons["record.cojex.unlock"].tap()
+    XCTAssertFalse(a.isSelected)
+    b.tap()
+    XCTAssertTrue(b.isSelected)
+    XCTAssertEqual(b.value as? String, "10, 4")
+    movie.tap()
+    XCTAssertTrue(movie.wait(for: \.label, toEqual: "Record video", timeout: 5))
+  }
+
   func testStudioPictureSurvivesRotation() async throws {
     let device = XCUIDevice.shared
     device.orientation = .portrait
