@@ -2,6 +2,8 @@ name: Companion
 packages:
   CompanionTypes:
     path: build/CompanionTypes
+  OpenCine:
+    path: ../OpenCine
 options:
   deploymentTarget:
     iOS: '18.0'
@@ -83,6 +85,14 @@ targets:
       - Resources
     dependencies:
       - target: DeliveryWidget
+      - package: OpenCine
+        product: MonitorUI
+      - package: OpenCine
+        product: MonitorPresentation
+      - package: OpenCine
+        product: OpenCineApple
+      - package: OpenCine
+        product: OpenCineMedia
     settings:
       base:
         INFOPLIST_FILE: DeviceInfo.plist
