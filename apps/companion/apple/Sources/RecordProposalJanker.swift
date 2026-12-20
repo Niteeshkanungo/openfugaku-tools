@@ -27,6 +27,8 @@ struct JankerRecordView: View {
   @State private var jog: CGFloat = 0
   @State private var jogSteps = 0
   @State private var blink = false
+  @State private var quickMenuOpen = false
+  @State private var quickCode: UInt16?
 
   enum Mode: String {
     case photo
@@ -83,6 +85,8 @@ struct JankerRecordView: View {
         .frame(height: 56)
         .padding(.horizontal, 12)
         .padding(.top, 6)
+        .opacity(quickMenuOpen ? 0 : 1)
+        .allowsHitTesting(!quickMenuOpen)
       modeSwitch(axis: .horizontal)
         .frame(height: 34)
       bottomRow(axis: .horizontal)
@@ -90,6 +94,13 @@ struct JankerRecordView: View {
         .padding(.horizontal, 28)
     }
     .frame(width: size.width, height: size.height)
+    .overlay(alignment: .bottom) {
+      if quickMenuOpen {
+        quickMenu(width: size.width - 16)
+          .padding(.bottom, 92 + 34 + 4)
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+      }
+    }
   }
 
   /// The picture fills the whole screen height, edge to edge; the rails sit in the
@@ -114,14 +125,25 @@ struct JankerRecordView: View {
           .frame(width: selectedControl == nil ? nil : min(pictureSize.width - 180, 420))
           .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
           .padding(.bottom, 8 + safe.bottom)
+          .opacity(quickMenuOpen ? 0 : 1)
+          .allowsHitTesting(!quickMenuOpen)
       }
       .frame(width: pictureSize.width, height: pictureSize.height)
+      .overlay(alignment: .bottom) {
+        if quickMenuOpen {
+          quickMenu(width: min(pictureSize.width - 40, 460))
+            .padding(.bottom, 8 + safe.bottom)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+      }
       .position(x: screenSize.width / 2 - safe.leading, y: screenSize.height / 2 - safe.top)
 
       HStack(spacing: 0) {
         VStack(alignment: .leading, spacing: 0) {
           linkStatus
             .frame(height: 30)
+          statusReadouts(compact: true)
+            .padding(.top, 4)
           Spacer(minLength: 6)
           valueStrip(axis: .vertical)
           Spacer(minLength: 6)
@@ -140,7 +162,7 @@ struct JankerRecordView: View {
           shutter
             .padding(.vertical, 12)
           Spacer(minLength: 8)
-          focusReset
+          quickButton
         }
         .padding(.vertical, 14)
         .frame(width: 84)
@@ -158,22 +180,67 @@ struct JankerRecordView: View {
       linkStatus
       Spacer()
       if mode == .video {
-        timecode
-      } else if screen.focusPoint != nil && live {
-        Button {
-          session.record(.command(.unlockFocus))
-        } label: {
-          Text("AF-L")
-            .font(.system(size: 12, weight: .bold))
-            .foregroundStyle(.black)
-            .padding(.horizontal, 8)
-            .frame(height: 22)
-            .background(Self.accent, in: Capsule())
+        HStack(spacing: 8) {
+          if let battery = readout(0xd242) { batteryIcon(battery) }
+          timecode
         }
-        .accessibilityLabel("Unlock Focus")
-        .accessibilityIdentifier("janker.focusLock")
+      } else {
+        statusReadouts(compact: false)
       }
     }
+  }
+
+  private func readout(_ code: UInt16) -> String? {
+    screen.readouts.first { $0.code == code }?.value
+  }
+
+  /// Exposure mode, focus mode, shots left and battery, as the camera reports them.
+  @ViewBuilder private func statusReadouts(compact: Bool) -> some View {
+    let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3)) : AnyLayout(HStackLayout(spacing: 9))
+    layout {
+      HStack(spacing: 6) {
+        if let mode = readout(0x500e) {
+          Text(mode)
+            .font(.system(size: 11, weight: .heavy))
+            .foregroundStyle(.black)
+            .frame(width: 17, height: 17)
+            .background(.white, in: RoundedRectangle(cornerRadius: 3))
+            .accessibilityLabel("Mode \(mode)")
+        }
+        if let focus = readout(0x500a) { Text(focus) }
+      }
+      HStack(spacing: 6) {
+        if let shots = readout(0xd229) { Text(shots) }
+        if let battery = readout(0xd242) { batteryIcon(battery) }
+      }
+    }
+    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+    .foregroundStyle(.white.opacity(0.85))
+    .accessibilityElement(children: .combine)
+    .accessibilityIdentifier("janker.status")
+  }
+
+  /// Draws the camera's battery bars from a value such as "2/3".
+  private func batteryIcon(_ value: String) -> some View {
+    let parts = value.split(separator: "/").compactMap { Int($0) }
+    let bars = parts.count == 2 ? parts[0] : 0
+    let total = parts.count == 2 ? max(parts[1], 1) : 3
+    return HStack(spacing: 1) {
+      HStack(spacing: 1.5) {
+        ForEach(0..<total, id: \.self) { index in
+          RoundedRectangle(cornerRadius: 0.5)
+            .fill(index < bars ? Color.white : Color.white.opacity(0.15))
+            .frame(width: 4.5, height: 7)
+        }
+      }
+      .padding(2)
+      .overlay(RoundedRectangle(cornerRadius: 2.5).strokeBorder(.white.opacity(0.8), lineWidth: 1))
+      RoundedRectangle(cornerRadius: 0.5)
+        .fill(.white.opacity(0.8))
+        .frame(width: 1.5, height: 4)
+    }
+    .foregroundStyle(bars <= 0 ? Self.tally : .white)
+    .accessibilityLabel("Battery \(bars) of \(total)")
   }
 
   private var linkStatus: some View {
@@ -257,6 +324,7 @@ struct JankerRecordView: View {
       }
       if live {
         pictureScopes(size, compact: compactScopes)
+        pictureBadges
       }
       Color.black
         .opacity(blink ? 0.85 : 0)
@@ -275,7 +343,54 @@ struct JankerRecordView: View {
       SpatialTapGesture().onEnded { focus(at: $0.location, in: size) }
         .simultaneously(with: DragGesture(minimumDistance: 36).onEnded(swipeMode))
     )
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("janker.picture")
+  }
+
+  /// The film simulation (PHOTO) and focus lock, on the picture's lower corners.
+  private var pictureBadges: some View {
+    VStack {
+      Spacer()
+      HStack(alignment: .bottom) {
+        if mode == .photo, let film = screen.settings.first(where: { $0.code == 0xd001 }) {
+          Button {
+            withAnimation(.snappy(duration: 0.25)) {
+              quickCode = film.code
+              quickMenuOpen = true
+            }
+          } label: {
+            Text(film.value)
+              .font(.system(size: 11, weight: .semibold))
+              .tracking(0.4)
+              .foregroundStyle(.white)
+              .padding(.horizontal, 8)
+              .frame(height: 22)
+              .background(.black.opacity(0.5), in: Capsule())
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel("Film Simulation \(film.value)")
+          .accessibilityIdentifier("janker.film")
+        }
+        Spacer()
+        if screen.focusPoint != nil {
+          Button {
+            session.record(.command(.unlockFocus))
+          } label: {
+            Text("AF-L")
+              .font(.system(size: 11, weight: .bold))
+              .foregroundStyle(.black)
+              .padding(.horizontal, 8)
+              .frame(height: 22)
+              .background(Self.accent, in: Capsule())
+          }
+          .buttonStyle(.plain)
+          .disabled(!screen.canShoot)
+          .accessibilityLabel("Unlock Focus")
+          .accessibilityIdentifier("janker.focusLock")
+        }
+      }
+    }
+    .padding(8)
   }
 
   private var idle: some View {
@@ -596,7 +711,7 @@ struct JankerRecordView: View {
       Spacer()
       shutter
       Spacer()
-      focusReset
+      quickButton
     }
     .padding(.vertical, axis == .vertical ? 18 : 0)
   }
@@ -616,20 +731,143 @@ struct JankerRecordView: View {
     .accessibilityIdentifier("janker.review")
   }
 
-  private var focusReset: some View {
+  private var quickButton: some View {
     Button {
-      session.record(.command(.unlockFocus))
+      withAnimation(.snappy(duration: 0.25)) {
+        quickMenuOpen.toggle()
+        if quickMenuOpen && quickCode == nil { quickCode = quickControls.first?.code }
+      }
     } label: {
-      Image(systemName: "scope")
-        .font(.system(size: 18, weight: .medium))
-        .foregroundStyle(.white.opacity(screen.focusPoint == nil ? 0.35 : 1))
+      Text("Q")
+        .font(.system(size: 19, weight: .heavy))
+        .foregroundStyle(quickMenuOpen ? .black : .white)
         .frame(width: 46, height: 46)
-        .background(Color.white.opacity(0.12), in: Circle())
+        .background(quickMenuOpen ? Self.accent : Color.white.opacity(0.12), in: Circle())
     }
     .buttonStyle(.plain)
-    .disabled(screen.focusPoint == nil || !screen.canShoot)
-    .accessibilityLabel("Reset Focus")
-    .accessibilityIdentifier("janker.focusReset")
+    .disabled(!live || quickControls.isEmpty)
+    .accessibilityLabel("Quick Menu")
+    .accessibilityIdentifier("janker.quick")
+  }
+
+  // MARK: - Quick menu
+
+  /// Film simulation, flash and self-timer, then white balance, ISO and EV.
+  private var quickControls: [RecordControl] {
+    let exposure = [[UInt16(0x5005)], [0x500f, 0xd02a], [0x5010]].compactMap { codes in
+      screen.controls.first { codes.contains($0.code) }
+    }
+    return screen.settings + exposure
+  }
+
+  /// Fujifilm's Q menu: a grid of the camera's settings; the selected one lists
+  /// every value the camera offers.
+  private func quickMenu(width: CGFloat) -> some View {
+    let controls = quickControls
+    let selected = controls.first { $0.code == quickCode }
+    return VStack(spacing: 10) {
+      LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
+        ForEach(controls, id: \.code) { quickTile($0, selected: $0.code == quickCode) }
+      }
+      if let selected {
+        quickOptions(selected)
+      }
+    }
+    .padding(10)
+    .frame(width: width)
+    .background(Color(white: 0.09), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.1), lineWidth: 0.5))
+    .accessibilityIdentifier("janker.quickMenu")
+  }
+
+  private func quickTile(_ control: RecordControl, selected: Bool) -> some View {
+    Button {
+      withAnimation(.snappy(duration: 0.2)) { quickCode = control.code }
+    } label: {
+      VStack(spacing: 3) {
+        Text(quickLabel(control))
+          .font(.system(size: 9, weight: .bold))
+          .tracking(0.8)
+          .foregroundStyle(selected ? Self.accent : .white.opacity(0.5))
+        Text(displayValue(control))
+          .font(.system(size: 14, weight: .semibold))
+          .foregroundStyle(.white.opacity(control.writable ? 1 : 0.6))
+          .lineLimit(1)
+          .minimumScaleFactor(0.55)
+      }
+      .padding(.horizontal, 6)
+      .frame(maxWidth: .infinity)
+      .frame(height: 50)
+      .background(
+        selected ? Self.accent.opacity(0.16) : Color.white.opacity(0.07),
+        in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 11, style: .continuous)
+          .strokeBorder(selected ? Self.accent : .clear, lineWidth: 1)
+      )
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel("\(quickLabel(control)) \(control.value)")
+    .accessibilityIdentifier("janker.quick.\(control.label.lowercased())")
+  }
+
+  @ViewBuilder private func quickOptions(_ control: RecordControl) -> some View {
+    if !control.writable || control.options.isEmpty {
+      Text("Set on the camera")
+        .font(.system(size: 13, weight: .medium))
+        .foregroundStyle(.white.opacity(0.6))
+        .frame(height: 34)
+    } else {
+      ScrollViewReader { reader in
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 6) {
+            ForEach(control.options, id: \.value) { option in
+              let current = option.label == control.value
+              Button {
+                session.record(.command(.setProperty(code: control.code, value: option.value)))
+                jogSteps += 1
+              } label: {
+                Text(optionLabel(control, option))
+                  .font(.system(size: 12, weight: .semibold))
+                  .foregroundStyle(current ? .black : .white.opacity(0.85))
+                  .padding(.horizontal, 11)
+                  .frame(height: 32)
+                  .background(current ? Self.accent : Color.white.opacity(0.1), in: Capsule())
+              }
+              .buttonStyle(.plain)
+              .disabled(!screen.canShoot)
+              .id(option.value)
+              .accessibilityAddTraits(current ? .isSelected : [])
+              .accessibilityIdentifier("janker.option.\(option.label)")
+            }
+          }
+          .padding(.horizontal, 2)
+        }
+        .onAppear { scrollToCurrent(control, reader) }
+        .onChange(of: control.code) { _, _ in scrollToCurrent(control, reader) }
+      }
+    }
+  }
+
+  private func scrollToCurrent(_ control: RecordControl, _ reader: ScrollViewProxy) {
+    if let current = control.options.first(where: { $0.label == control.value }) {
+      reader.scrollTo(current.value, anchor: .center)
+    }
+  }
+
+  private func quickLabel(_ control: RecordControl) -> String {
+    switch control.code {
+    case 0xd001: "FILM SIMULATION"
+    case 0x500c: "FLASH"
+    case 0x5012: "SELF-TIMER"
+    default: shortLabel(control)
+    }
+  }
+
+  private func optionLabel(_ control: RecordControl, _ option: RecordOption) -> String {
+    displayValue(RecordControl(
+      code: control.code, label: control.label, value: option.label, writable: control.writable, options: []))
   }
 
   private var shutter: some View {
@@ -642,6 +880,11 @@ struct JankerRecordView: View {
           Circle()
             .fill(.white)
             .frame(width: 62, height: 62)
+          if let timer = selfTimerSeconds {
+            Text(timer)
+              .font(.system(size: 20, weight: .bold).monospacedDigit())
+              .foregroundStyle(.black)
+          }
         } else {
           RoundedRectangle(cornerRadius: screen.isRecording ? 7 : 31, style: .continuous)
             .fill(Self.tally)
@@ -655,7 +898,16 @@ struct JankerRecordView: View {
     .disabled(!screen.canShoot || (mode == .photo && screen.isRecording))
     .opacity(screen.canShoot ? 1 : 0.4)
     .accessibilityLabel(mode == .photo ? "Take Photo" : (screen.isRecording ? "Stop Recording" : "Record"))
+    .accessibilityValue(mode == .photo ? selfTimerSeconds.map { "Self-timer \($0) sec" } ?? "" : "")
     .accessibilityIdentifier("janker.shutter")
+  }
+
+  /// "2" or "10" while the camera's self-timer is on.
+  private var selfTimerSeconds: String? {
+    guard let timer = screen.settings.first(where: { $0.code == 0x5012 }), timer.value != "Off" else {
+      return nil
+    }
+    return timer.value.split(separator: " ").first.map(String.init)
   }
 
   private struct ShutterPress: ButtonStyle {

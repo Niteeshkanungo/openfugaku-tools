@@ -36,12 +36,33 @@ pub struct FocusPoint {
     pub row: u8,
 }
 
+/// One value the camera offers for a setting, with its display name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Facet)]
+pub struct RecordOption {
+    pub value: u32,
+    pub label: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Facet)]
 pub struct RecordControl {
     pub code: u16,
     pub label: String,
     pub value: String,
     pub writable: bool,
+    /// The values the camera's descriptor offers, in camera order; empty when
+    /// the camera only reports the current value.
+    pub options: Vec<RecordOption>,
+}
+
+/// The camera's values, grouped by how the Record screen presents them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Facet)]
+pub struct RecordControls {
+    /// Shutter, aperture, exposure compensation, ISO and white balance.
+    pub exposure: Vec<RecordControl>,
+    /// Picture and shooting settings: film simulation, flash and self-timer.
+    pub settings: Vec<RecordControl>,
+    /// Read-only camera status: exposure mode, focus mode, battery and shots left.
+    pub readouts: Vec<RecordControl>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Facet)]
@@ -52,8 +73,19 @@ pub enum RecordCommand {
     StepShutter(bool),
     StepAperture(bool),
     StepCompensation(bool),
-    StepProperty { code: u16, increment: bool },
-    Focus { column: u8, row: u8 },
+    StepProperty {
+        code: u16,
+        increment: bool,
+    },
+    /// Set a property to one of the values its descriptor offers.
+    SetProperty {
+        code: u16,
+        value: u32,
+    },
+    Focus {
+        column: u8,
+        row: u8,
+    },
     UnlockFocus,
 }
 
@@ -68,7 +100,7 @@ pub enum RecordInput {
         phase: RecordPhase,
         camera: Option<String>,
         status: String,
-        controls: Vec<RecordControl>,
+        controls: RecordControls,
         frame_count: u64,
         is_recording: bool,
     },
@@ -112,6 +144,8 @@ pub struct RecordScreen {
     pub focus_rows: u8,
     pub focus_point: Option<FocusPoint>,
     pub controls: Vec<RecordControl>,
+    pub settings: Vec<RecordControl>,
+    pub readouts: Vec<RecordControl>,
 }
 
 #[derive(Default)]
@@ -122,6 +156,8 @@ pub struct Recorder {
     status: String,
     error: Option<String>,
     controls: Vec<RecordControl>,
+    settings: Vec<RecordControl>,
+    readouts: Vec<RecordControl>,
     frame_count: u64,
     is_recording: bool,
     recording_ticks: u32,
@@ -139,36 +175,32 @@ impl Recorder {
             status: "Live".into(),
             error: None,
             controls: vec![
-                RecordControl {
-                    code: 0x500d,
-                    label: "Shutter".into(),
-                    value: "1/250".into(),
-                    writable: true,
-                },
-                RecordControl {
-                    code: 0x5007,
-                    label: "Aperture".into(),
-                    value: "f/2.8".into(),
-                    writable: true,
-                },
-                RecordControl {
-                    code: 0x5010,
-                    label: "EV".into(),
-                    value: "0.0".into(),
-                    writable: true,
-                },
-                RecordControl {
-                    code: 0x500f,
-                    label: "ISO".into(),
-                    value: "400".into(),
-                    writable: true,
-                },
-                RecordControl {
-                    code: 0x5005,
-                    label: "WB".into(),
-                    value: "Auto".into(),
-                    writable: true,
-                },
+                studio_control(0x500d, "Shutter", "1/250", &[]),
+                studio_control(0x5007, "Aperture", "f/2.8", &[]),
+                studio_control(0x5010, "EV", "0.0", &[]),
+                studio_control(0x500f, "ISO", "400", &[]),
+                studio_control(0x5005, "WB", "Auto", &[]),
+            ],
+            settings: vec![
+                studio_control(
+                    0xd001,
+                    "Film",
+                    "PROVIA/STANDARD",
+                    &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+                ),
+                studio_control(
+                    0x500c,
+                    "Flash",
+                    "Suppressed Flash",
+                    &[1, 2, 0x8001, 0x8006, 0x8008],
+                ),
+                studio_control(0x5012, "Timer", "Off", &[0, 2, 4]),
+            ],
+            readouts: vec![
+                studio_readout(0x500e, 2),
+                studio_readout(0x500a, 0x8001),
+                studio_readout(0xd242, 4),
+                studio_readout(0xd229, 883),
             ],
             frame_count: 120,
             is_recording: false,
@@ -228,7 +260,9 @@ impl Recorder {
                 }
                 self.phase = RecordPhase::Connecting;
                 self.status = match self.transport {
-                    RecordTransport::PersonalHotspot => "Waiting for camera on Personal Hotspot…".into(),
+                    RecordTransport::PersonalHotspot => {
+                        "Waiting for camera on Personal Hotspot…".into()
+                    }
                     RecordTransport::CameraRemoteAp => "Connecting to Camera Remote…".into(),
                 };
                 let stop_sync = self.transport == RecordTransport::PersonalHotspot;
@@ -318,6 +352,17 @@ impl Recorder {
                                 inc,
                             );
                         }
+                        RecordCommand::SetProperty { code, value } => {
+                            for control in self.controls.iter_mut().chain(self.settings.iter_mut())
+                            {
+                                if control.code == code
+                                    && let Some(option) =
+                                        control.options.iter().find(|o| o.value == value)
+                                {
+                                    control.value = option.label.clone();
+                                }
+                            }
+                        }
                         RecordCommand::StepProperty { code, increment } => match code {
                             0x500f | 0xd02a => step_studio_control(
                                 &mut self.controls,
@@ -328,7 +373,14 @@ impl Recorder {
                             0x5005 => step_studio_control(
                                 &mut self.controls,
                                 code,
-                                &["Auto", "Daylight", "Shade", "Fluorescent 1", "Incandescent", "Custom"],
+                                &[
+                                    "Auto",
+                                    "Daylight",
+                                    "Shade",
+                                    "Fluorescent 1",
+                                    "Incandescent",
+                                    "Custom",
+                                ],
                                 increment,
                             ),
                             _ => {}
@@ -362,8 +414,14 @@ impl Recorder {
                     self.camera = camera;
                 }
                 self.status = status;
-                if !controls.is_empty() {
-                    self.controls = controls;
+                if !controls.exposure.is_empty() {
+                    self.controls = controls.exposure;
+                }
+                if !controls.settings.is_empty() {
+                    self.settings = controls.settings;
+                }
+                if !controls.readouts.is_empty() {
+                    self.readouts = controls.readouts;
                 }
                 self.frame_count = frame_count;
                 self.is_recording = is_recording;
@@ -410,13 +468,68 @@ impl Recorder {
             focus_rows: DEFAULT_FOCUS_ROWS,
             focus_point: self.focus_point,
             controls: self.controls.clone(),
+            settings: self.settings.clone(),
+            readouts: self.readouts.clone(),
         }
     }
 }
 
-/// Curated exposure controls rendered in the Record tab strip.
+#[cfg(any(test, feature = "studio"))]
+fn studio_control(code: u16, label: &str, value: &str, options: &[u32]) -> RecordControl {
+    RecordControl {
+        code,
+        label: label.into(),
+        value: value.into(),
+        writable: true,
+        options: options
+            .iter()
+            .map(|&value| RecordOption {
+                value,
+                label: format_raw_value(code, value),
+            })
+            .collect(),
+    }
+}
+
+#[cfg(any(test, feature = "studio"))]
+fn studio_readout(code: u16, raw: u32) -> RecordControl {
+    RecordControl {
+        code,
+        label: control_label(code).unwrap_or_default().into(),
+        value: format_raw_value(code, raw),
+        writable: false,
+        options: Vec::new(),
+    }
+}
+
+const EXPOSURE: &[(u16, u16)] = &[
+    (0x500d, 0xd219), // Shutter speed
+    (0x5007, 0xd218), // Aperture
+    (0x5010, 0x5010), // Exposure compensation
+    (0x500f, 0xd02a), // ISO
+    (0x5005, 0x5005), // White balance
+];
+const SETTINGS: &[(u16, u16)] = &[
+    (0xd001, 0xd001), // Film simulation
+    (0x500c, 0x500c), // Flash mode
+    (0x5012, 0x5012), // Self-timer
+];
+const READOUTS: &[(u16, u16)] = &[
+    (0x500e, 0x500e), // Exposure mode
+    (0x500a, 0x500a), // Focus mode
+    (0xd242, 0xd242), // Battery
+    (0xd229, 0xd229), // Shots remaining
+];
+
+struct Tracked {
+    value: String,
+    writable: bool,
+    options: Vec<RecordOption>,
+}
+
+/// The camera values the Record screen shows, from descriptors and D212 changes.
 pub(crate) struct ControlTracker {
-    values: BTreeMap<u16, (String, bool)>,
+    values: BTreeMap<u16, Tracked>,
 }
 
 impl ControlTracker {
@@ -428,53 +541,105 @@ impl ControlTracker {
 
     pub(crate) fn apply_properties(&mut self, properties: &[Property]) {
         for prop in properties {
-            if control_label(prop.code).is_some() {
-                let value = format_property_value(prop.code, &prop.current);
-                self.values.insert(prop.code, (value, prop.writable));
-            }
+            self.apply_property(prop);
         }
+    }
+
+    pub(crate) fn apply_property(&mut self, prop: &Property) {
+        if control_label(prop.code).is_none() {
+            return;
+        }
+        let options = match &prop.form {
+            PropertyForm::Enumeration(values) => values
+                .iter()
+                .filter_map(raw_value)
+                .map(|value| RecordOption {
+                    value,
+                    label: format_raw_value(prop.code, value),
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        self.values.insert(
+            prop.code,
+            Tracked {
+                value: format_property_value(prop.code, &prop.current),
+                writable: prop.writable,
+                options,
+            },
+        );
     }
 
     pub(crate) fn apply_changes(&mut self, changes: &[(u16, u32)]) {
         for &(code, raw) in changes {
-            if control_label(code).is_some() {
-                let writable = self.values.get(&code).is_none_or(|(_, w)| *w);
-                let value = format_raw_value(code, raw);
-                self.values.insert(code, (value, writable));
+            if control_label(code).is_none() {
+                continue;
+            }
+            let value = format_raw_value(code, raw);
+            match self.values.get_mut(&code) {
+                Some(tracked) => tracked.value = value,
+                None => {
+                    self.values.insert(
+                        code,
+                        Tracked {
+                            value,
+                            writable: !READOUTS.iter().any(|&(c, _)| c == code),
+                            options: Vec::new(),
+                        },
+                    );
+                }
             }
         }
     }
 
     pub(crate) fn apply_value(&mut self, code: u16, value: &Value, writable: bool) {
-        if control_label(code).is_some() {
-            self.values
-                .insert(code, (format_property_value(code, value), writable));
+        if control_label(code).is_none() {
+            return;
+        }
+        let value = format_property_value(code, value);
+        match self.values.get_mut(&code) {
+            Some(tracked) => {
+                tracked.value = value;
+                tracked.writable = writable;
+            }
+            None => {
+                self.values.insert(
+                    code,
+                    Tracked {
+                        value,
+                        writable,
+                        options: Vec::new(),
+                    },
+                );
+            }
         }
     }
 
-    pub(crate) fn snapshot(&self) -> Vec<RecordControl> {
-        const ORDER: &[(u16, u16)] = &[
-            (0x500d, 0xd219), // Shutter speed
-            (0x5007, 0xd218), // Aperture
-            (0x5010, 0x5010), // Exposure compensation
-            (0x500f, 0xd02a), // ISO
-            (0x5005, 0x5005), // White balance
-        ];
+    pub(crate) fn snapshot(&self) -> RecordControls {
+        RecordControls {
+            exposure: self.pick(EXPOSURE),
+            settings: self.pick(SETTINGS),
+            readouts: self.pick(READOUTS),
+        }
+    }
+
+    fn pick(&self, order: &[(u16, u16)]) -> Vec<RecordControl> {
         let mut controls = Vec::new();
-        for &(primary, alt) in ORDER {
+        for &(primary, alt) in order {
             let entry = self
                 .values
                 .get(&primary)
                 .map(|v| (primary, v))
                 .or_else(|| self.values.get(&alt).map(|v| (alt, v)));
-            if let Some((code, (value, writable))) = entry
+            if let Some((code, tracked)) = entry
                 && let Some(label) = control_label(code)
             {
                 controls.push(RecordControl {
                     code,
                     label: label.into(),
-                    value: value.clone(),
-                    writable: *writable,
+                    value: tracked.value.clone(),
+                    writable: tracked.writable,
+                    options: tracked.options.clone(),
                 });
             }
         }
@@ -489,22 +654,59 @@ fn control_label(code: u16) -> Option<&'static str> {
         0x5010 => Some("EV"),
         0x500f | 0xd02a => Some("ISO"),
         0x5005 => Some("WB"),
+        0xd001 => Some("Film"),
+        0x500c => Some("Flash"),
+        0x5012 => Some("Timer"),
+        0x500e => Some("Mode"),
+        0x500a => Some("Focus"),
+        0xd242 => Some("Battery"),
+        0xd229 => Some("Shots"),
+        _ => None,
+    }
+}
+
+pub(crate) fn raw_value(value: &Value) -> Option<u32> {
+    match *value {
+        Value::U8(v) => Some(u32::from(v)),
+        Value::I8(v) => Some(v as i32 as u32),
+        Value::U16(v) => Some(u32::from(v)),
+        Value::I16(v) => Some(v as i32 as u32),
+        Value::U32(v) => Some(v),
+        Value::I32(v) => Some(v as u32),
         _ => None,
     }
 }
 
 fn format_property_value(code: u16, value: &Value) -> String {
-    let raw = match *value {
-        Value::U8(v) => u32::from(v),
-        Value::I8(v) => v as i32 as u32,
-        Value::U16(v) => u32::from(v),
-        Value::I16(v) => v as i32 as u32,
-        Value::U32(v) => v,
-        Value::I32(v) => v as u32,
-        _ => return "—".into(),
-    };
-    format_raw_value(code, raw)
+    match raw_value(value) {
+        Some(raw) => format_raw_value(code, raw),
+        None => "—".into(),
+    }
 }
+
+/// Film simulations by their PTP 0xD001 value, as the camera names them.
+const FILM_SIMULATIONS: &[&str] = &[
+    "PROVIA/STANDARD",
+    "Velvia/VIVID",
+    "ASTIA/SOFT",
+    "PRO Neg. Hi",
+    "PRO Neg. Std",
+    "MONOCHROME",
+    "MONOCHROME+Ye FILTER",
+    "MONOCHROME+R FILTER",
+    "MONOCHROME+G FILTER",
+    "SEPIA",
+    "CLASSIC CHROME",
+    "ACROS",
+    "ACROS+Ye FILTER",
+    "ACROS+R FILTER",
+    "ACROS+G FILTER",
+    "ETERNA/CINEMA",
+    "CLASSIC Neg.",
+    "ETERNA BLEACH BYPASS",
+    "NOSTALGIC Neg.",
+    "REALA ACE",
+];
 
 fn format_raw_value(code: u16, raw: u32) -> String {
     match code {
@@ -526,9 +728,15 @@ fn format_raw_value(code: u16, raw: u32) -> String {
             }
         }
         0x500f | 0xd02a => {
+            // EXR II flags Auto with its maximum (bit 31) and extended
+            // sensitivities L/H (bit 30); X70 1.10 offers both.
             let iso = raw & 0x00ff_ffff;
             if raw == 0xffff || raw == 0xffff_ffff || iso == 0 {
                 "Auto".into()
+            } else if raw & 0xc000_0000 == 0x8000_0000 {
+                format!("Auto {iso}")
+            } else if raw & 0xc000_0000 == 0x4000_0000 {
+                format!("{}{iso}", if iso < 200 { "L" } else { "H" })
             } else {
                 iso.to_string()
             }
@@ -556,18 +764,64 @@ fn format_raw_value(code: u16, raw: u32) -> String {
             0x800d => "Kelvin".into(),
             other => format!("0x{other:04x}"),
         },
+        0xd001 => usize::try_from(raw)
+            .ok()
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| FILM_SIMULATIONS.get(i))
+            .map_or_else(|| format!("Film {raw}"), |name| (*name).into()),
+        // X70 1.10 flash codes from its flash-mode table at 0x013c1974; the
+        // remote offers the five red-eye-off modes.
+        0x500c => match raw {
+            0x0001 => "Auto".into(),
+            0x8001 => "Forced Flash".into(),
+            0x8006 => "Slow Synchro".into(),
+            0x0002 => "Suppressed Flash".into(),
+            0x8008 => "Commander".into(),
+            other => format!("0x{other:04x}"),
+        },
+        // X70 1.10 self-timer codes from its table at 0x013c1714.
+        0x5012 => match raw {
+            0 => "Off".into(),
+            2 => "2 Sec".into(),
+            4 => "10 Sec".into(),
+            other => other.to_string(),
+        },
+        0x500e => match raw {
+            1 => "M".into(),
+            2 => "P".into(),
+            3 => "A".into(),
+            4 => "S".into(),
+            other => other.to_string(),
+        },
+        0x500a => match raw {
+            0x0001 => "MF".into(),
+            0x0002 => "AF".into(),
+            0x8001 => "AF-S".into(),
+            0x8002 => "AF-C".into(),
+            other => format!("0x{other:04x}"),
+        },
+        // Bars out of three: EXR II reports 1 (empty) to 4 (full); XApp
+        // bodies report 6 (10 %) to 11 (full).
+        0xd242 => match raw {
+            1..=4 => format!("{}/3", raw - 1),
+            6 => "0/3".into(),
+            7..=11 => format!("{}/3", ((raw - 6) * 3).div_ceil(5)),
+            other => other.to_string(),
+        },
         _ => raw.to_string(),
     }
 }
 
-fn step_studio_control(controls: &mut [RecordControl], code: u16, values: &[&str], increment: bool) {
+fn step_studio_control(
+    controls: &mut [RecordControl],
+    code: u16,
+    values: &[&str],
+    increment: bool,
+) {
     let Some(control) = controls.iter_mut().find(|c| c.code == code && c.writable) else {
         return;
     };
-    let idx = values
-        .iter()
-        .position(|v| *v == control.value)
-        .unwrap_or(0);
+    let idx = values.iter().position(|v| *v == control.value).unwrap_or(0);
     let next = if increment {
         (idx + 1).min(values.len().saturating_sub(1))
     } else {
@@ -721,10 +975,7 @@ mod tests {
     fn focus_point_clamps_to_camera_grid() {
         let mut r = Recorder::studio();
         r.update(
-            RecordInput::Command(RecordCommand::Focus {
-                column: 0,
-                row: 99,
-            }),
+            RecordInput::Command(RecordCommand::Focus { column: 0, row: 99 }),
             None,
             String::new(),
             None,
@@ -757,7 +1008,7 @@ mod tests {
             (0x500f, 800),
             (0x5005, 0x0004),
         ]);
-        let controls = tracker.snapshot();
+        let controls = tracker.snapshot().exposure;
         let pairs: Vec<_> = controls
             .iter()
             .map(|c| (c.label.as_str(), c.value.as_str()))
@@ -772,6 +1023,112 @@ mod tests {
                 ("WB", "Daylight"),
             ]
         );
+    }
+
+    /// The D212 changes and film/flash/timer descriptors an X70 1.10 reports
+    /// at the start of Camera Remote, read from the emulator in REC with the
+    /// camera showing P, AF-S, ISO AUTO 3200, suppressed flash and 883 shots.
+    #[test]
+    fn control_tracker_groups_x70_remote_values() {
+        let mut tracker = ControlTracker::new();
+        let enumeration = |code, current, values: &[u16]| Property {
+            code,
+            data_type: fujimod_ptp::DataType::U16,
+            writable: true,
+            default: Value::U16(current),
+            current: Value::U16(current),
+            form: PropertyForm::Enumeration(values.iter().map(|&v| Value::U16(v)).collect()),
+        };
+        tracker.apply_properties(&[
+            enumeration(0x5012, 0, &[0, 2, 4]),
+            enumeration(0x500c, 2, &[1, 2, 0x8001, 0x8006, 0x8008]),
+            enumeration(0xd001, 1, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
+        ]);
+        tracker.apply_changes(&[
+            (0xd21b, 0),
+            (0x500c, 2),
+            (0x5012, 0),
+            (0xd229, 0x373),
+            (0xd22a, 0x68f),
+            (0x500e, 2),
+            (0xd242, 4),
+            (0xd018, 2),
+            (0xd241, 0xa),
+            (0xd02a, 0x8000_0c80),
+            (0xd02b, 0xffff_ffff),
+            (0xd028, 0),
+            (0x5010, 0),
+            (0x5005, 2),
+            (0xd001, 1),
+            (0x500a, 0x8001),
+            (0xd17c, 0x0302_0404),
+            (0xd209, 0),
+        ]);
+        let controls = tracker.snapshot();
+        let pairs = |list: &[RecordControl]| {
+            list.iter()
+                .map(|c| (c.label.clone(), c.value.clone(), c.writable))
+                .collect::<Vec<_>>()
+        };
+        let row = |l: &str, v: &str, w| (l.to_owned(), v.to_owned(), w);
+        assert_eq!(
+            pairs(&controls.exposure),
+            [
+                row("EV", "0.0", true),
+                row("ISO", "Auto 3200", true),
+                row("WB", "Auto", true)
+            ]
+        );
+        assert_eq!(
+            pairs(&controls.settings),
+            [
+                row("Film", "PROVIA/STANDARD", true),
+                row("Flash", "Suppressed Flash", true),
+                row("Timer", "Off", true),
+            ]
+        );
+        assert_eq!(
+            pairs(&controls.readouts),
+            [
+                row("Mode", "P", false),
+                row("Focus", "AF-S", false),
+                row("Battery", "3/3", false),
+                row("Shots", "883", false),
+            ]
+        );
+        let flash: Vec<_> = controls.settings[1]
+            .options
+            .iter()
+            .map(|o| o.label.as_str())
+            .collect();
+        assert_eq!(
+            flash,
+            [
+                "Auto",
+                "Suppressed Flash",
+                "Forced Flash",
+                "Slow Synchro",
+                "Commander"
+            ]
+        );
+        assert_eq!(controls.settings[0].options.len(), 11);
+        assert_eq!(controls.settings[0].options[10].label, "CLASSIC CHROME");
+    }
+
+    #[test]
+    fn studio_sets_a_setting_to_an_offered_value() {
+        let mut r = Recorder::studio();
+        r.update(
+            RecordInput::Command(RecordCommand::SetProperty {
+                code: 0xd001,
+                value: 11,
+            }),
+            None,
+            String::new(),
+            None,
+            None,
+        );
+        assert_eq!(r.view().settings[0].value, "CLASSIC CHROME");
     }
 
     #[test]

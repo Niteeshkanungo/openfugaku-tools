@@ -70,6 +70,28 @@ import XCTest
     rotate(.landscapeLeft)
     capture("janker-photo-dial-landscape")
 
+    // The Q menu sets film simulation and self-timer from the camera's own values.
+    app = launchRecord("janker", extra: photo)
+    let quick = app.buttons["janker.quick"]
+    XCTAssertTrue(quick.waitForExistence(timeout: 5))
+    quick.tap()
+    XCTAssertTrue(app.descendants(matching: .any)["janker.quickMenu"].firstMatch.waitForExistence(timeout: 5))
+    app.buttons["janker.quick.film"].tap()
+    app.buttons["janker.option.CLASSIC CHROME"].tap()
+    XCTAssertTrue(app.buttons["janker.film"].label.contains("CLASSIC CHROME"))
+    app.buttons["janker.quick.timer"].tap()
+    app.buttons["janker.option.10 Sec"].tap()
+    XCTAssertEqual(app.buttons["janker.shutter"].value as? String, "Self-timer 10 sec")
+    sleep(1)
+    capture("janker-quick-portrait")
+    rotate(.landscapeLeft)
+    capture("janker-quick-landscape")
+    quick.tap()
+    sleep(1)
+    capture("janker-film-landscape")
+    rotate(.portrait)
+    capture("janker-film-portrait")
+
     let video = [
       "-JankerRecordMode", "video", "-JankerVideoPeaking", "YES", "-JankerVideoZebras", "YES",
       "-JankerGrid", "YES",

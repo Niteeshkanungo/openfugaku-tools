@@ -1,19 +1,20 @@
 //! Dedicated off-bridge worker for Camera Remote AP and Personal Hotspot live view.
 use super::{
     ControlTracker, DEFAULT_FOCUS_COLUMNS, DEFAULT_FOCUS_ROWS, RecordCommand, RecordInput,
-    RecordPhase, RecordTransport, step_property_value,
+    RecordPhase, RecordTransport, raw_value, step_property_value,
 };
 use fujimod_fuji_wireless::{
-    Client, Error, PTP_PORT, Result, connect,
+    Client, Error, PTP_PORT, Result,
     client::{Access, Purpose},
+    connect,
     discovery::{Purpose as DiscoveryPurpose, listener::Listener},
     remote::{EVENT_PORT, ExposureControl, FocusGrid, StepDirection, VIDEO_PORT},
     remote_session::{Connector, Entry, Shooting, Streams},
 };
-use fujimod_ptp::{StreamingTransport, Transport};
+use fujimod_ptp::{PropertyForm, StreamingTransport, Transport};
 use futures_lite::{
     future::{block_on, pending},
-    io::{AsyncRead, AssertAsync},
+    io::{AssertAsync, AsyncRead},
 };
 use std::{
     io,
@@ -208,10 +209,8 @@ fn run_personal_hotspot(
     on_state: &(dyn Fn(RecordInput) + Sync),
 ) -> std::result::Result<(), String> {
     let commands = handle.commands.lock().unwrap();
-    if let Some((ip, cmd_port, evt_port, vid_port)) = opts
-        .address
-        .as_deref()
-        .and_then(parse_loopback_bridge)
+    if let Some((ip, cmd_port, evt_port, vid_port)) =
+        opts.address.as_deref().and_then(parse_loopback_bridge)
     {
         return run_hotspot_session(
             ip,
@@ -277,12 +276,18 @@ fn accept_hotspot_offer(
             std::thread::sleep(Duration::from_millis(100));
             continue;
         };
-        let mut approve = |_peer: std::net::SocketAddr, req: &fujimod_fuji_wireless::discovery::Request| {
-            let Some(name) = req.camera_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-                return false;
+        let mut approve =
+            |_peer: std::net::SocketAddr, req: &fujimod_fuji_wireless::discovery::Request| {
+                let Some(name) = req
+                    .camera_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return false;
+                };
+                expected_camera.is_none_or(|expected| expected.is_empty() || expected == name)
             };
-            expected_camera.is_none_or(|expected| expected.is_empty() || expected == name)
-        };
         match listener.contact(ip, Duration::from_secs(30), &mut approve, || {
             stopped.load(Ordering::Acquire)
         }) {
@@ -331,24 +336,20 @@ pub(crate) fn run_hotspot_session(
     ))
     .map_err(|e| format!("Camera didn’t accept hotspot live view. {e}"))?;
     let mut sockets = PeerSockets::new(ip, event_port, video_port);
-    let outcome = match block_on(shooting.start(
-        &mut sockets,
-        MAX_FRAME_BYTES,
-        CONNECT_TIMEOUT,
-        pending(),
-    )) {
-        Ok(mut streams) => run_live_loop(
-            &mut shooting,
-            &mut streams,
-            name,
-            stopped,
-            commands,
-            || sockets.shutdown_video(),
-            on_frame,
-            on_state,
-        ),
-        Err(error) => Err(format!("Couldn’t start hotspot live view. {error}")),
-    };
+    let outcome =
+        match block_on(shooting.start(&mut sockets, MAX_FRAME_BYTES, CONNECT_TIMEOUT, pending())) {
+            Ok(mut streams) => run_live_loop(
+                &mut shooting,
+                &mut streams,
+                name,
+                stopped,
+                commands,
+                || sockets.shutdown_video(),
+                on_frame,
+                on_state,
+            ),
+            Err(error) => Err(format!("Couldn’t start hotspot live view. {error}")),
+        };
     sockets.shutdown_video();
     let _ = block_on(shooting.stop(CLOSE_TIMEOUT, pending()));
     let _ = block_on(shooting.into_session().close());
@@ -590,12 +591,29 @@ where
         RecordCommand::StepProperty { code, increment } => {
             let prop = block_on(shooting.property(code, COMMAND_TIMEOUT, pending()))
                 .map_err(|e| format!("Couldn’t read camera setting 0x{code:04x}. {e}"))?;
-            tracker.apply_value(code, &prop.current, prop.writable);
+            tracker.apply_property(&prop);
             if let Some(next) = step_property_value(&prop, increment) {
                 let updated = block_on(shooting.set(code, &next, COMMAND_TIMEOUT, pending()))
                     .map_err(|e| format!("Couldn’t update camera setting 0x{code:04x}. {e}"))?;
                 tracker.apply_value(code, &updated, prop.writable);
             }
+            Ok(None)
+        }
+        RecordCommand::SetProperty { code, value } => {
+            let prop = block_on(shooting.property(code, COMMAND_TIMEOUT, pending()))
+                .map_err(|e| format!("Couldn’t read camera setting 0x{code:04x}. {e}"))?;
+            tracker.apply_property(&prop);
+            let target = match &prop.form {
+                PropertyForm::Enumeration(options) => options
+                    .iter()
+                    .find(|v| raw_value(v) == Some(value))
+                    .cloned(),
+                _ => None,
+            }
+            .ok_or_else(|| format!("The camera doesn’t offer that value for 0x{code:04x}."))?;
+            let updated = block_on(shooting.set(code, &target, COMMAND_TIMEOUT, pending()))
+                .map_err(|e| format!("Couldn’t update camera setting 0x{code:04x}. {e}"))?;
+            tracker.apply_value(code, &updated, prop.writable);
             Ok(None)
         }
         RecordCommand::Focus { column, row } => {
@@ -740,7 +758,8 @@ mod tests {
                     }
                     0x902b => {
                         // GetPropertyDescriptors: 4-byte prefix + 0 properties
-                        cmd.write_all(&ptp_packet(2, code, tx, &[0, 0, 0, 0])).unwrap();
+                        cmd.write_all(&ptp_packet(2, code, tx, &[0, 0, 0, 0]))
+                            .unwrap();
                         cmd.write_all(&ptp_packet(3, 0x2001, tx, &[])).unwrap();
                     }
                     0x101c => {
@@ -824,11 +843,15 @@ mod tests {
                 } = &input
                     && status == "Live"
                     && received_frames_state.lock().unwrap().len() >= 3
-                    && states_cb
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .any(|s| matches!(s, RecordInput::StateChanged { is_recording: true, .. }))
+                    && states_cb.lock().unwrap().iter().any(|s| {
+                        matches!(
+                            s,
+                            RecordInput::StateChanged {
+                                is_recording: true,
+                                ..
+                            }
+                        )
+                    })
                 {
                     stopped_for_frames.store(true, Ordering::Release);
                 }
