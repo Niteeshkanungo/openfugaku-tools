@@ -527,7 +527,7 @@ fn format_raw_value(code: u16, raw: u32) -> String {
         }
         0x500f | 0xd02a => {
             let iso = raw & 0x00ff_ffff;
-            if raw == 0xffff || iso == 0 {
+            if raw == 0xffff || raw == 0xffff_ffff || iso == 0 {
                 "Auto".into()
             } else {
                 iso.to_string()
