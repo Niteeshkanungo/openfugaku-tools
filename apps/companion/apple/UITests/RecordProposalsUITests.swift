@@ -75,7 +75,7 @@ import XCTest
       "-JankerGrid", "YES",
     ]
     app = launchRecord("janker", extra: video)
-    XCTAssertTrue(app.otherElements["janker.scope.waveform"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.descendants(matching: .any)["janker.scope.waveform"].firstMatch.waitForExistence(timeout: 5))
     sleep(2)
     capture("janker-video-portrait")
     app.buttons["janker.shutter"].tap()

@@ -69,15 +69,16 @@ struct JankerRecordView: View {
       topBar
         .frame(height: 36)
         .padding(.horizontal, 16)
+      Spacer(minLength: 4)
       picture(CGSize(width: pictureWidth, height: pictureHeight), compactScopes: false)
-        .padding(.top, 4)
+      valueStrip(axis: .horizontal)
+        .padding(.horizontal, 10)
+        .padding(.top, 10)
       if mode == .video && (videoWaveform || videoHistogram) {
         scopeStrip(width: pictureWidth)
           .padding(.top, 10)
       }
       Spacer(minLength: 8)
-      valueStrip(axis: .horizontal)
-        .padding(.horizontal, 10)
       tray
         .frame(height: 56)
         .padding(.horizontal, 12)
@@ -93,7 +94,7 @@ struct JankerRecordView: View {
 
   private func landscape(_ size: CGSize) -> some View {
     let leftRail: CGFloat = 96
-    let rightRail: CGFloat = 112
+    let rightRail: CGFloat = 150
     let available = CGSize(width: size.width - leftRail - rightRail, height: size.height - 8)
     let aspect = max(frameBuffer.sourceAspect, 0.1)
     let pictureSize =
@@ -117,17 +118,17 @@ struct JankerRecordView: View {
         tray
           .padding(.horizontal, 10)
           .padding(.vertical, 8)
-          .frame(maxWidth: min(pictureSize.width, 460))
+          .frame(width: selectedControl == nil ? nil : min(pictureSize.width - 24, 420))
           .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
           .padding(.bottom, 10)
       }
       .frame(width: available.width, height: size.height)
 
-      HStack(spacing: 6) {
+      HStack(spacing: 4) {
         modeSwitch(axis: .vertical)
-          .frame(width: 34)
+          .frame(width: 58, alignment: .trailing)
         bottomRow(axis: .vertical)
-          .frame(maxWidth: .infinity)
+          .frame(width: 84)
       }
       .frame(width: rightRail)
     }
@@ -335,11 +336,31 @@ struct JankerRecordView: View {
   }
 
   private func waveformPlate(_ bundle: ScopeAssistBundle, size: CGSize) -> some View {
-    MonitorWaveformScopePlot(
-      samples: bundle.samples, trail: bundle.trailSamples, mode: .waveform(.luma),
-      axis: bundle.levelAxis ?? ScopeLevelAxis(transfer: bundle.transfer, clipByte: bundle.clipByte),
-      revision: frameBuffer.scopeRevision, intensity: 0.25, size: size
-    )
+    let plot = MonitorWaveformAxis.plotRect(in: size)
+    return ZStack(alignment: .topLeading) {
+      if let image = frameBuffer.waveformImage {
+        Image(decorative: image, scale: 1, orientation: .up)
+          .interpolation(.high)
+          .resizable()
+          .frame(width: plot.width, height: plot.height)
+          .offset(x: plot.minX, y: plot.minY)
+      }
+      Canvas { context, canvas in
+        let rect = MonitorWaveformAxis.plotRect(in: canvas)
+        for (ire, color, dashed) in [
+          (100.0, MonitorScopePalette.clip, true), (41.0, MonitorScopePalette.middle, false),
+          (0.0, MonitorScopePalette.clip, true),
+        ] {
+          let y = MonitorWaveformAxis.scaleLineY(ire, rect)
+          var path = Path()
+          path.move(to: CGPoint(x: rect.minX, y: y))
+          path.addLine(to: CGPoint(x: rect.maxX, y: y))
+          context.stroke(
+            path, with: .color(color.opacity(0.6)),
+            style: StrokeStyle(lineWidth: 1, dash: dashed ? [4, 3] : []))
+        }
+      }
+    }
     .frame(width: size.width, height: size.height)
     .background(.black.opacity(0.55))
     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -490,8 +511,7 @@ struct JankerRecordView: View {
   }
 
   private var assistToggles: some View {
-    ScrollView(.horizontal, showsIndicators: false) {
-      HStack(spacing: 6) {
+    HStack(spacing: 6) {
         if mode == .photo {
           assistChip("GRID", id: "grid", isOn: $grid)
           assistChip("HISTO", id: "histogram", isOn: $photoHistogram)
@@ -504,10 +524,8 @@ struct JankerRecordView: View {
           assistChip("HISTO", id: "histogram", isOn: $videoHistogram)
           assistChip("GRID", id: "grid", isOn: $grid)
         }
-      }
-      .frame(maxWidth: .infinity)
     }
-    .scrollBounceBehavior(.basedOnSize)
+    .fixedSize()
   }
 
   private func assistChip(_ title: String, id: String, isOn: Binding<Bool>) -> some View {
@@ -547,7 +565,6 @@ struct JankerRecordView: View {
         .tracking(1.4)
         .foregroundStyle(mode == value ? Self.accent : .white.opacity(0.55))
         .fixedSize()
-        .rotationEffect(.zero)
     }
     .buttonStyle(.plain)
     .accessibilityAddTraits(mode == value ? .isSelected : [])
