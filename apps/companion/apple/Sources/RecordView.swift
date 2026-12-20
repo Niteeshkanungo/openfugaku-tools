@@ -39,14 +39,10 @@ struct RecordView: View {
     }
     .environment(\.colorScheme, .dark)
     .toolbar(.hidden, for: .navigationBar)
-    .onAppear {
-      MonitorTheme.prepareResources()
-      #if DEBUG
-      if session.studio {
-        frameBuffer.loadStudioSampleIfNeeded()
-      }
-      #endif
-    }
+    .onAppear { MonitorTheme.prepareResources() }
+    #if DEBUG
+    .task { if session.studio { await frameBuffer.playStudioSample() } }
+    #endif
   }
 
   private func viewfinderLayer(_ screen: RecordScreen) -> some View {
@@ -54,11 +50,9 @@ struct RecordView: View {
       let feedRect = CGRect(origin: .zero, size: proxy.size)
       ZStack {
         MonitorTheme.canvas
-        if let cgImage = frameBuffer.image {
-          Image(decorative: cgImage, scale: 1.0)
-            .resizable()
-            .scaledToFit()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        if let picture = frameBuffer.picture {
+          RecordMonitor(picture: picture)
+            .aspectRatio(picture.image.extent.size, contentMode: .fit)
         } else if screen.phase == .live || screen.phase == .recording {
           LinearGradient(
             colors: [MonitorTheme.color(0x16191D), MonitorTheme.color(0x0B0C0E)],
@@ -204,7 +198,7 @@ struct RecordView: View {
 
       Spacer(minLength: 0)
 
-      if frameBuffer.policy.needsScopes && frameBuffer.image != nil {
+      if frameBuffer.policy.needsScopes && frameBuffer.picture != nil {
         scopeOverlayDeck
           .padding(.horizontal, 12)
           .padding(.bottom, 8)
