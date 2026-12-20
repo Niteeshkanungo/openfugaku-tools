@@ -332,132 +332,201 @@ struct JavityRecordView: View {
     .frame(width: size.width, height: size.height)
   }
 
-  // MARK: - Landscape Layout (Full-Height Optical Monitor + Dynamic Island Safe Bezel Wings)
+  // MARK: - Landscape Layout (Dedicated 3-Column Optical Monitor: Left Rail | 3:2 Finder | Right Rail)
 
   private func landscapeLayout(size: CGSize, safe: EdgeInsets) -> some View {
     let fullH = size.height + safe.top + safe.bottom
-    let fullW = size.width + safe.leading + safe.trailing
-    let fitH = fullH
-    let fitW = min(fullW, round(fitH * 3.0 / 2.0))
+    let leftRailW: CGFloat = mode == .video ? 116 : 96
+    let rightRailW: CGFloat = 82
+    let railGap: CGFloat = 12
 
-    return ZStack {
-      viewfinder(width: fitW, height: fitH)
-        .frame(width: fitW, height: fitH)
-        .ignoresSafeArea()
-
-      if !clean {
-        // Top bar (aligned with `javity ⌄` switcher and safely inside Dynamic Island insets).
-        VStack {
-          topBar(portrait: false)
-            .padding(.horizontal, 8)
-            .padding(.top, 10)
-          Spacer()
-        }
-
-        // Left bezel wing (automatically inset from Dynamic Island by GeometryReader safe area)
-        HStack {
-          VStack(alignment: .leading, spacing: 8) {
+    if clean {
+      let fullW = size.width + safe.leading + safe.trailing
+      let fitH = fullH
+      let fitW = min(fullW, round(fitH * 3.0 / 2.0))
+      return AnyView(
+        ZStack {
+          viewfinder(width: fitW, height: fitH)
+            .frame(width: fitW, height: fitH)
+            .ignoresSafeArea()
+          HStack {
             Spacer()
-            if mode == .video {
-              #if os(iOS)
-              if frameBuffer.policy.waveform {
-                waveformCard(height: 62)
-                  .frame(width: 118)
+            VStack(spacing: 16) {
+              dispPill
+              primaryTriggerButton(diameter: 64)
+            }
+            .padding(.trailing, 8)
+          }
+        }
+        .frame(width: size.width, height: size.height)
+      )
+    }
+
+    let centerMaxW = max(200, size.width - leftRailW - rightRailW - railGap * 2)
+    let fitH = min(fullH - 12, round(centerMaxW * 2.0 / 3.0))
+    let fitW = min(centerMaxW, round(fitH * 3.0 / 2.0))
+
+    return AnyView(
+      HStack(spacing: railGap) {
+        // Left Hardware Rail (guaranteed breathing space from 3:2 viewfinder)
+        VStack(alignment: .leading, spacing: 8) {
+          // Top-left: Back + Camera status
+          HStack(spacing: 6) {
+            Button {
+              session.send(.navigate(.camera))
+            } label: {
+              Image(systemName: "chevron.left")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 26, height: 26)
+                .background(.ultraThinMaterial, in: Circle())
+            }
+            .buttonStyle(MonitorButtonStyle())
+            .accessibilityLabel("Back to Camera")
+
+            HStack(spacing: 4) {
+              Circle()
+                .fill(screen.isRecording ? MonitorTheme.recording : (screen.canShoot ? Color.green : .gray))
+                .frame(width: 6, height: 6)
+              Text((screen.camera ?? "X70").uppercased())
+                .font(MonitorTheme.font(9.5, weight: .semibold))
+                .tracking(0.6)
+                .foregroundStyle(.white)
+                .lineLimit(1)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+            .background(.ultraThinMaterial, in: Capsule())
+          }
+
+          Spacer(minLength: 4)
+
+          if mode == .video {
+            #if os(iOS)
+            if frameBuffer.policy.waveform {
+              waveformCard(height: 58)
+                .frame(width: leftRailW)
+            }
+            if frameBuffer.policy.histogram {
+              histogramCard(height: 58)
+                .frame(width: leftRailW)
+            }
+            HStack(spacing: 4) {
+              assistChip("FC", active: frameBuffer.policy.image.falseColor) {
+                frameBuffer.policy.image.falseColor.toggle()
               }
-              if frameBuffer.policy.histogram {
-                histogramCard(height: 62)
-                  .frame(width: 118)
+              assistChip("PK", active: frameBuffer.policy.image.peaking) {
+                frameBuffer.policy.image.peaking.toggle()
               }
-              HStack(spacing: 4) {
-                assistChip("FC", active: frameBuffer.policy.image.falseColor) {
-                  frameBuffer.policy.image.falseColor.toggle()
-                }
-                assistChip("PK", active: frameBuffer.policy.image.peaking) {
-                  frameBuffer.policy.image.peaking.toggle()
-                }
-                assistChip("ZB", active: frameBuffer.policy.image.zebra) {
-                  frameBuffer.policy.image.zebra.toggle()
-                }
-              }
-              #endif
-            } else {
-              filmSimBadge(compact: true)
-              #if os(iOS)
-              if frameBuffer.policy.histogram {
-                MonitorHistogramScopePlot(
-                  display: frameBuffer.scopeBundle.histogramDisplay,
-                  traffic: frameBuffer.scopeBundle.traffic,
-                  showTrafficLights: false,
-                  axis: frameBuffer.scopeBundle.levelAxis
-                )
-                .frame(width: 108, height: 48)
-                .padding(5)
-                .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
-                .overlay(
-                  RoundedRectangle(cornerRadius: 10)
-                    .stroke(Color.white.opacity(0.14), lineWidth: 0.75)
-                )
-              }
-              #endif
-              HStack(spacing: 8) {
-                qMenuToggleButton
-                loupeQuickButton
+              assistChip("ZB", active: frameBuffer.policy.image.zebra) {
+                frameBuffer.policy.image.zebra.toggle()
               }
             }
-          }
-          .padding(.leading, 6)
-          .padding(.bottom, 6)
-          Spacer()
-        }
-
-        // Bottom center: Translucent Top-Plate Exposure Strip + expandable Knurled Wheel / Q-Menu
-        VStack(spacing: 8) {
-          Spacer()
-          if mode == .photo && showQMenu {
-            qMenuGrid
-              .frame(maxWidth: 380)
-          } else if landscapeDialOpen, let control = activeControl {
-            machinedKnurledWheel(for: control, compact: true, showDismiss: true)
-              .frame(maxWidth: 340)
-              .padding(8)
-              .background(
-                LinearGradient(colors: [gunmetalTop.opacity(0.94), gunmetalBottom.opacity(0.96)], startPoint: .top, endPoint: .bottom),
-                in: RoundedRectangle(cornerRadius: 16)
+            #endif
+          } else {
+            filmSimBadge(compact: true)
+            #if os(iOS)
+            if frameBuffer.policy.histogram {
+              MonitorHistogramScopePlot(
+                display: frameBuffer.scopeBundle.histogramDisplay,
+                traffic: frameBuffer.scopeBundle.traffic,
+                showTrafficLights: false,
+                axis: frameBuffer.scopeBundle.levelAxis
               )
+              .frame(width: leftRailW - 10, height: 44)
+              .padding(5)
+              .background(wellFill, in: RoundedRectangle(cornerRadius: 10))
               .overlay(
-                RoundedRectangle(cornerRadius: 16)
-                  .stroke(dialAccent.opacity(0.4), lineWidth: 0.75)
+                RoundedRectangle(cornerRadius: 10)
+                  .stroke(Color.white.opacity(0.12), lineWidth: 0.75)
               )
-          }
-          if !exposureControls.isEmpty && screen.phase != .idle {
-            exposureStrip(toggleLandscapeDial: true)
-              .frame(maxWidth: 420)
+            }
+            #endif
+            HStack(spacing: 8) {
+              qMenuToggleButton(diameter: 42)
+              loupeQuickButton(diameter: 42)
+            }
           }
         }
-        .padding(.bottom, 4)
+        .frame(width: leftRailW, height: size.height)
+        .padding(.vertical, 6)
 
-        // Right ergonomic thumb bezel: Vertical STILL/MOVIE + Soft-Release Shutter / Record Lamp + Peer Trigger
-        HStack {
-          Spacer()
-          VStack(spacing: 14) {
-            landscapeModeStack
-            primaryTriggerButton(diameter: 66)
-            peerQuickActionButton
+        // Center Optical Viewfinder + Bottom Exposure Strip
+        ZStack {
+          viewfinder(width: fitW, height: fitH)
+            .frame(width: fitW, height: fitH)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+              RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color.white.opacity(0.1), lineWidth: 0.75)
+            )
+
+          VStack(spacing: 8) {
+            Spacer()
+            if mode == .photo && showQMenu {
+              qMenuGrid
+                .frame(maxWidth: min(360, fitW - 20))
+            } else if landscapeDialOpen, let control = activeControl {
+              machinedKnurledWheel(for: control, compact: true, showDismiss: true)
+                .frame(maxWidth: min(340, fitW - 20))
+                .padding(8)
+                .background(
+                  LinearGradient(colors: [gunmetalTop.opacity(0.94), gunmetalBottom.opacity(0.96)], startPoint: .top, endPoint: .bottom),
+                  in: RoundedRectangle(cornerRadius: 16)
+                )
+                .overlay(
+                  RoundedRectangle(cornerRadius: 16)
+                    .stroke(dialAccent.opacity(0.4), lineWidth: 0.75)
+                )
+            }
+            if !exposureControls.isEmpty && screen.phase != .idle {
+              exposureStrip(toggleLandscapeDial: true)
+                .frame(maxWidth: min(400, fitW - 16))
+            }
           }
-          .padding(.trailing, 6)
+          .padding(.bottom, 8)
         }
-      } else {
-        HStack {
-          Spacer()
-          VStack(spacing: 16) {
-            dispPill
-            primaryTriggerButton(diameter: 64)
+        .frame(width: fitW, height: size.height)
+
+        // Right Ergonomic Thumb Rail (guaranteed breathing space from 3:2 viewfinder)
+        VStack(spacing: 12) {
+          // Top-right: DISP / Recording Timer + Disconnect
+          HStack(spacing: 5) {
+            if screen.isRecording {
+              Text(formattedTimecode(screen.recordingSeconds))
+                .font(MonitorTheme.font(9, weight: .bold))
+                .monospacedDigit()
+                .foregroundStyle(MonitorTheme.recording)
+                .lineLimit(1)
+            } else {
+              dispPill
+            }
+            if screen.canStop {
+              Button {
+                session.record(.stop)
+              } label: {
+                Image(systemName: "xmark")
+                  .font(.system(size: 10, weight: .bold))
+                  .foregroundStyle(.white.opacity(0.85))
+                  .frame(width: 24, height: 24)
+                  .background(.ultraThinMaterial, in: Circle())
+              }
+              .buttonStyle(MonitorButtonStyle())
+              .accessibilityLabel("Disconnect Record")
+            }
           }
-          .padding(.trailing, 6)
+
+          Spacer(minLength: 4)
+          landscapeModeStack
+          primaryTriggerButton(diameter: 64)
+          peerQuickActionButton
+          Spacer(minLength: 4)
         }
+        .frame(width: rightRailW, height: size.height)
+        .padding(.vertical, 6)
       }
-    }
-    .frame(width: size.width, height: size.height)
+      .frame(width: size.width, height: size.height)
+    )
   }
 
   // MARK: - Top Bar (Guaranteed 148pt Clear Center for Proposal Switcher)
@@ -639,9 +708,9 @@ struct JavityRecordView: View {
             .foregroundStyle(.white)
             .lineLimit(1)
         }
-        .padding(.horizontal, compact ? 8 : 9)
+        .padding(.horizontal, compact ? 7 : 9)
         .padding(.vertical, 5)
-        .frame(maxWidth: compact ? 124 : nil, alignment: .leading)
+        .frame(maxWidth: compact ? 96 : nil, alignment: .leading)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().stroke(swatch.opacity(0.5), lineWidth: 0.75))
       }
@@ -1636,7 +1705,7 @@ struct JavityRecordView: View {
   private var portraitTriggerDeck: some View {
     HStack {
       if mode == .photo {
-        qMenuToggleButton
+        qMenuToggleButton(diameter: 48)
       } else {
         #if os(iOS)
         Button {
@@ -1666,7 +1735,7 @@ struct JavityRecordView: View {
     }
   }
 
-  private var qMenuToggleButton: some View {
+  private func qMenuToggleButton(diameter: CGFloat = 48) -> some View {
     Button {
       withAnimation(.easeOut(duration: 0.18)) {
         showQMenu.toggle()
@@ -1674,9 +1743,9 @@ struct JavityRecordView: View {
       }
     } label: {
       Text("Q")
-        .font(MonitorTheme.font(15, weight: .bold))
+        .font(MonitorTheme.font(diameter >= 46 ? 15 : 13, weight: .bold))
         .foregroundStyle(showQMenu ? .black : .white)
-        .frame(width: 48, height: 48)
+        .frame(width: diameter, height: diameter)
         .background(showQMenu ? dialAccent : gunmetalTop, in: Circle())
         .overlay(Circle().stroke(showQMenu ? dialAccent : Color.white.opacity(0.18), lineWidth: 1))
     }
@@ -1685,14 +1754,14 @@ struct JavityRecordView: View {
     .accessibilityIdentifier("javity.qButton")
   }
 
-  private var loupeQuickButton: some View {
+  private func loupeQuickButton(diameter: CGFloat = 48) -> some View {
     Button {
       cycleLoupeZoom()
     } label: {
       Text(loupeLabel)
-        .font(MonitorTheme.font(12, weight: .bold))
+        .font(MonitorTheme.font(diameter >= 46 ? 12 : 11, weight: .bold))
         .foregroundStyle(loupeZoom > 1.05 ? .black : .white)
-        .frame(width: 48, height: 48)
+        .frame(width: diameter, height: diameter)
         .background(loupeZoom > 1.05 ? dialAccent : gunmetalTop, in: Circle())
         .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
     }
