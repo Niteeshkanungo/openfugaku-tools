@@ -177,4 +177,24 @@ import XCTest
     app.buttons["Done"].firstMatch.tap()
     XCTAssertTrue(app.buttons["Edit"].firstMatch.waitForExistence(timeout: 5))
   }
+
+  func testRecordTab() {
+    let app = XCUIApplication()
+    app.launchArguments = ["-Studio", "success"]
+    app.launch()
+    let tab = app.tabBars.buttons["Record"].firstMatch
+    XCTAssertTrue(tab.waitForExistence(timeout: 10))
+    tab.tap()
+    let shutter = app.buttons["Shutter"].firstMatch
+    XCTAssertTrue(shutter.waitForExistence(timeout: 5))
+    capture("RecordLive")
+    let startRec = app.buttons["Start Recording"].firstMatch
+    XCTAssertTrue(startRec.waitForExistence(timeout: 5))
+    startRec.tap()
+    let stopRec = app.buttons["Stop Recording"].firstMatch
+    XCTAssertTrue(stopRec.waitForExistence(timeout: 5))
+    capture("RecordRecording")
+    stopRec.tap()
+    XCTAssertTrue(startRec.waitForExistence(timeout: 5))
+  }
 }
