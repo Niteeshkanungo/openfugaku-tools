@@ -84,7 +84,9 @@ struct RecordView: View {
   }
 
   private func loadStudioSampleIfNeeded(phase: RecordPhase) {
+    #if DEBUG
     if session.studio && phase != .idle { frameBuffer.loadStudioSampleIfNeeded() }
+    #endif
   }
 
   private func monitor(

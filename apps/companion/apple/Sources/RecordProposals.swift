@@ -1,6 +1,7 @@
 import CompanionTypes
 import SwiftUI
 
+#if DEBUG
 /// The competing Record screen designs. Each agent owns one view; the capsule at the
 /// top of the screen switches between them so they can be compared on the same feed.
 enum RecordProposal: String, CaseIterable, Identifiable {
@@ -78,6 +79,7 @@ struct RecordProposalSwitcher: View {
     #endif
   }
 }
+#endif
 
 #if os(iOS)
 import MetalKit

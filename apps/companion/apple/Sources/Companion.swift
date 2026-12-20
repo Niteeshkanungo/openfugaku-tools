@@ -92,8 +92,12 @@ struct Root: View {
         }
       }
     case .record:
-      RecordProposalSwitcher(frameBuffer: session.liveFrame)
-        .toolbar(.hidden, for: .tabBar)
+      #if DEBUG
+      let record = RecordProposalSwitcher(frameBuffer: session.liveFrame)
+      #else
+      let record = RecordView(frameBuffer: session.liveFrame)
+      #endif
+      record.toolbar(.hidden, for: .tabBar)
     case .review:
       NavigationStack {
         if let camera = session.view.preview {
