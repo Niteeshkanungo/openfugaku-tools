@@ -3,6 +3,8 @@ import SwiftUI
 #if os(iOS)
 import MonitorPresentation
 import MonitorUI
+import OpenCineApple
+import OpenCineMedia
 #endif
 
 #if os(iOS)
@@ -14,6 +16,7 @@ struct RecordView: View {
   @State private var showGrid = true
   @State private var showGuides = true
   @State private var showCrosshair = false
+  @State private var showAssistDrawer = false
   @State private var cleanFeed = false
 
   var body: some View {
@@ -38,6 +41,11 @@ struct RecordView: View {
     .toolbar(.hidden, for: .navigationBar)
     .onAppear {
       MonitorTheme.prepareResources()
+      #if DEBUG
+      if session.studio {
+        frameBuffer.loadStudioSampleIfNeeded()
+      }
+      #endif
     }
   }
 
@@ -100,6 +108,7 @@ struct RecordView: View {
         SpatialTapGesture().onEnded { value in
           guard screen.canShoot, proxy.size.width > 0, proxy.size.height > 0 else { return }
           selectedControlCode = nil
+          showAssistDrawer = false
           let col = Int((value.location.x / proxy.size.width) * CGFloat(screen.focusColumns)) + 1
           let row = Int((value.location.y / proxy.size.height) * CGFloat(screen.focusRows)) + 1
           let clampedCol = UInt8(min(max(col, 1), Int(screen.focusColumns)))
@@ -121,7 +130,7 @@ struct RecordView: View {
           path.move(to: seg.from)
           path.addLine(to: seg.to)
         }
-        context.stroke(path, with: .color(.white.opacity(0.18)), lineWidth: 0.75)
+        context.stroke(path, with: .color(.white.opacity(0.22)), lineWidth: 0.75)
       }
       if showGuides {
         let guideWidth = bounds.width * 0.92
@@ -134,7 +143,7 @@ struct RecordView: View {
         )
         context.stroke(
           Path(guideRect),
-          with: .color(MonitorTheme.accent.opacity(0.55)),
+          with: .color(MonitorTheme.accent.opacity(0.6)),
           style: StrokeStyle(lineWidth: 1, dash: [6, 4])
         )
       }
@@ -145,7 +154,7 @@ struct RecordView: View {
         cross.addLine(to: CGPoint(x: bounds.midX + arm, y: bounds.midY))
         cross.move(to: CGPoint(x: bounds.midX, y: bounds.midY - arm))
         cross.addLine(to: CGPoint(x: bounds.midX, y: bounds.midY + arm))
-        context.stroke(cross, with: .color(.white.opacity(0.6)), lineWidth: 1)
+        context.stroke(cross, with: .color(.white.opacity(0.65)), lineWidth: 1)
       }
     }
   }
@@ -165,20 +174,134 @@ struct RecordView: View {
   private func hudOverlay(_ screen: RecordScreen) -> some View {
     VStack(spacing: 0) {
       topStatusRow(screen)
+
+      if frameBuffer.policy.image.falseColor {
+        let plan = MonitorFalseColorReferencePlan(
+          scale: frameBuffer.policy.falseColorScale,
+          transfer: frameBuffer.scopeBundle.transfer,
+          clipByte: max(1, min(255, frameBuffer.scopeBundle.clipByte))
+        )
+        let values = MonitorFalseColorReferenceValues(
+          subtitle: "STOPS · REC.709",
+          segments: plan.segments.enumerated().map { index, seg in
+            MonitorFalseColorReferenceSegment(
+              id: index,
+              lowerFraction: seg.lowerFraction,
+              upperFraction: seg.upperFraction,
+              red: Double(seg.band.red),
+              green: Double(seg.band.green),
+              blue: Double(seg.band.blue)
+            )
+          },
+          markers: plan.markers.enumerated().map { index, m in
+            MonitorFalseColorReferenceMarker(id: index, label: m.label, fraction: m.fraction)
+          }
+        )
+        MonitorFalseColorReference(values: values, inspector: false)
+          .padding(.horizontal, 14)
+          .padding(.top, 8)
+      }
+
       Spacer(minLength: 0)
-      if let code = selectedControlCode,
-         let control = screen.controls.first(where: { $0.code == code }),
-         let step = stepCommands(for: code),
-         control.writable
+
+      if frameBuffer.policy.needsScopes && frameBuffer.image != nil {
+        scopeOverlayDeck
+          .padding(.horizontal, 12)
+          .padding(.bottom, 8)
+      }
+
+      if showAssistDrawer {
+        assistDrawer
+          .padding(.horizontal, 14)
+          .padding(.bottom, 10)
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+      } else if let code = selectedControlCode,
+                let control = screen.controls.first(where: { $0.code == code }),
+                let step = stepCommands(for: code),
+                control.writable
       {
         stepDrawer(control: control, step: step, enabled: screen.canShoot)
-          .padding(.horizontal, 16)
+          .padding(.horizontal, 14)
           .padding(.bottom, 10)
           .transition(.move(edge: .bottom).combined(with: .opacity))
       }
+
       bottomDeck(screen)
     }
     .animation(.snappy(duration: 0.2), value: selectedControlCode)
+    .animation(.snappy(duration: 0.2), value: showAssistDrawer)
+  }
+
+  private var scopeOverlayDeck: some View {
+    let bundle = frameBuffer.scopeBundle
+    let revision = frameBuffer.scopeRevision
+    let policy = frameBuffer.policy
+    return HStack(alignment: .bottom, spacing: 8) {
+      if policy.waveform {
+        let size = CGSize(width: 152, height: 86)
+        MonitorScopePanelPlate(title: "WAVEFORM", chip: "LUMA", size: size, opacity: 0.88) {
+          MonitorWaveformScopePlot(
+            samples: bundle.samples,
+            trail: bundle.trailSamples,
+            mode: .waveform(.luma),
+            transfer: bundle.transfer,
+            clipByte: bundle.clipByte,
+            revision: revision,
+            intensity: 0.9,
+            size: size
+          )
+        }
+      }
+
+      if policy.parade {
+        let size = CGSize(width: 152, height: 86)
+        MonitorScopePanelPlate(title: "PARADE", chip: "RGB", size: size, opacity: 0.88) {
+          MonitorWaveformScopePlot(
+            samples: bundle.samples,
+            trail: bundle.trailSamples,
+            mode: .parade(.rgb),
+            transfer: bundle.transfer,
+            clipByte: bundle.clipByte,
+            revision: revision,
+            intensity: 0.9,
+            size: size
+          )
+        }
+      }
+
+      if policy.histogram {
+        let size = CGSize(width: 136, height: 86)
+        MonitorScopePanelPlate(title: "HISTOGRAM", chip: "RGB", size: size, opacity: 0.88) {
+          MonitorHistogramScopePlot(
+            display: bundle.histogramDisplay,
+            traffic: bundle.traffic,
+            showTrafficLights: policy.trafficLights,
+            axis: bundle.levelAxis
+          )
+        }
+      }
+
+      if policy.vectorscope {
+        let size = CGSize(width: 92, height: 92)
+        MonitorScopePanelPlate(title: "VECTOR", chip: "1x", size: size, opacity: 0.88) {
+          MonitorVectorscopeScopePlot(
+            points: bundle.vectorscopePoints,
+            trail: bundle.trailVectorscopePoints,
+            revision: revision
+          )
+        }
+      }
+
+      Spacer(minLength: 0)
+
+      if policy.trafficLights {
+        let size = CGSize(width: 56, height: 86)
+        MonitorScopePanelPlate(title: "", chip: "", size: size, opacity: 0.88) {
+          MonitorTrafficLightsMeter(reading: bundle.traffic)
+        }
+      }
+    }
+    .allowsHitTesting(false)
   }
 
   private func topStatusRow(_ screen: RecordScreen) -> some View {
@@ -266,7 +389,7 @@ struct RecordView: View {
   }
 
   private func bottomDeck(_ screen: RecordScreen) -> some View {
-    VStack(spacing: 12) {
+    VStack(spacing: 10) {
       if !screen.controls.isEmpty {
         MonitorControlGrid(columns: min(5, max(1, screen.controls.count)), spacing: 6, equalColumns: false) {
           ForEach(screen.controls, id: \.code) { control in
@@ -274,6 +397,7 @@ struct RecordView: View {
             let isEditable = control.writable && stepCommands(for: control.code) != nil
             Button {
               if isEditable {
+                showAssistDrawer = false
                 selectedControlCode = isSelected ? nil : control.code
               }
             } label: {
@@ -288,7 +412,7 @@ struct RecordView: View {
         .padding(.horizontal, 10)
       }
 
-      HStack(spacing: 14) {
+      HStack(spacing: 10) {
         assistStrip(screen)
 
         Spacer(minLength: 4)
@@ -321,7 +445,7 @@ struct RecordView: View {
     .padding(.top, 8)
     .background(
       LinearGradient(
-        colors: [.clear, Color.black.opacity(0.72)],
+        colors: [.clear, Color.black.opacity(0.75)],
         startPoint: .top,
         endPoint: .bottom
       )
@@ -331,14 +455,22 @@ struct RecordView: View {
 
   private func assistStrip(_ screen: RecordScreen) -> some View {
     HStack(spacing: 6) {
-      assistButton(title: "Grid", icon: .grid, active: showGrid) {
-        showGrid.toggle()
+      assistButton(
+        title: "Scopes & Assists",
+        icon: .waveform,
+        active: showAssistDrawer || frameBuffer.policy.needsScopes || frameBuffer.policy.needsGPUFeed
+      ) {
+        selectedControlCode = nil
+        showAssistDrawer.toggle()
       }
-      assistButton(title: "Frame Guides", icon: .frameGuide, active: showGuides) {
-        showGuides.toggle()
+      assistButton(title: "False Color", icon: .falseColor, active: frameBuffer.policy.image.falseColor) {
+        frameBuffer.policy.image.falseColor.toggle()
       }
-      assistButton(title: "Crosshair", icon: .crosshair, active: showCrosshair) {
-        showCrosshair.toggle()
+      assistButton(title: "Focus Peaking", icon: .peaking, active: frameBuffer.policy.image.peaking) {
+        frameBuffer.policy.image.peaking.toggle()
+      }
+      assistButton(title: "Zebras", icon: .zebra, active: frameBuffer.policy.image.zebra) {
+        frameBuffer.policy.image.zebra.toggle()
       }
       if screen.focusPoint != nil {
         MonitorChromeButton("Unlock Focus", size: CGSize(width: 38, height: 38), active: true) {
@@ -349,6 +481,87 @@ struct RecordView: View {
         }
       }
     }
+  }
+
+  private var assistDrawer: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("MONITOR ASSISTS")
+          .font(MonitorTheme.font(10, weight: .semibold))
+          .tracking(1.1)
+          .foregroundStyle(MonitorTheme.muted)
+        Spacer()
+        Button("Done") { showAssistDrawer = false }
+          .font(MonitorTheme.font(12, weight: .semibold))
+          .foregroundStyle(MonitorTheme.accent)
+          .buttonStyle(.plain)
+      }
+
+      LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 8) {
+        drawerTile("WAVE", icon: .waveform, active: frameBuffer.policy.waveform) {
+          frameBuffer.policy.waveform.toggle()
+        }
+        drawerTile("PARADE", icon: .rgbParade, active: frameBuffer.policy.parade) {
+          frameBuffer.policy.parade.toggle()
+        }
+        drawerTile("HISTO", icon: .histogram, active: frameBuffer.policy.histogram) {
+          frameBuffer.policy.histogram.toggle()
+        }
+        drawerTile("VECTOR", icon: .vectorscope, active: frameBuffer.policy.vectorscope) {
+          frameBuffer.policy.vectorscope.toggle()
+        }
+        drawerTile("LIGHTS", icon: .trafficLights, active: frameBuffer.policy.trafficLights) {
+          frameBuffer.policy.trafficLights.toggle()
+        }
+        drawerTile("FALSE", icon: .falseColor, active: frameBuffer.policy.image.falseColor) {
+          frameBuffer.policy.image.falseColor.toggle()
+        }
+        drawerTile("ZEBRA", icon: .zebra, active: frameBuffer.policy.image.zebra) {
+          frameBuffer.policy.image.zebra.toggle()
+        }
+        drawerTile("PEAK", icon: .peaking, active: frameBuffer.policy.image.peaking) {
+          frameBuffer.policy.image.peaking.toggle()
+        }
+        drawerTile("GRID", icon: .grid, active: showGrid) {
+          showGrid.toggle()
+        }
+        drawerTile("GUIDES", icon: .frameGuide, active: showGuides) {
+          showGuides.toggle()
+        }
+      }
+    }
+    .padding(12)
+    .monitorGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+  }
+
+  private func drawerTile(
+    _ label: String,
+    icon: MonitorAssistIcon,
+    active: Bool,
+    action: @escaping () -> Void
+  ) -> some View {
+    Button(action: action) {
+      VStack(spacing: 4) {
+        icon.frame(width: 18, height: 18)
+        Text(label)
+          .font(MonitorTheme.font(9, weight: .semibold))
+          .tracking(0.5)
+      }
+      .foregroundStyle(active ? MonitorTheme.accent : MonitorTheme.secondary)
+      .frame(maxWidth: .infinity)
+      .padding(.vertical, 8)
+      .background(
+        active ? MonitorTheme.accent.opacity(0.16) : Color.white.opacity(0.05),
+        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+      )
+      .overlay {
+        if active {
+          RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(MonitorTheme.accent.opacity(0.6), lineWidth: 1)
+        }
+      }
+    }
+    .buttonStyle(.plain)
   }
 
   private func assistButton(

@@ -187,12 +187,20 @@ import XCTest
     tab.tap()
     let shutter = app.buttons["Shutter"].firstMatch
     XCTAssertTrue(shutter.waitForExistence(timeout: 5))
-    capture("RecordLive")
+    sleep(1)
+    capture("RecordLiveScopes")
+    let falseColor = app.buttons["False Color"].firstMatch
+    XCTAssertTrue(falseColor.waitForExistence(timeout: 5))
+    falseColor.tap()
+    sleep(1)
+    capture("RecordFalseColor")
+    falseColor.tap()
     let startRec = app.buttons["Start Recording"].firstMatch
     XCTAssertTrue(startRec.waitForExistence(timeout: 5))
     startRec.tap()
     let stopRec = app.buttons["Stop Recording"].firstMatch
     XCTAssertTrue(stopRec.waitForExistence(timeout: 5))
+    sleep(1)
     capture("RecordRecording")
     stopRec.tap()
     XCTAssertTrue(startRec.waitForExistence(timeout: 5))

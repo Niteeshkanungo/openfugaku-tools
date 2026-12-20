@@ -2,7 +2,258 @@ import CompanionTypes
 import CoreGraphics
 import Foundation
 import ImageIO
+#if os(iOS)
+import CoreImage
+import CoreVideo
+import Metal
+import OpenCineApple
+import OpenCineMedia
+#endif
 
+#if os(iOS)
+private final class OpenCineFramePipeline: @unchecked Sendable {
+  private let decodeQueue = DispatchQueue(label: "com.fujimod.companion.liveview.decode", qos: .userInteractive)
+  private let lock = NSLock()
+  private let decoder = JPEGPixelBufferDecoder(logSubsystem: "com.fujimod.companion")
+  private let assistEngine = MonitorAssistEngine()
+  private let ciContext: CIContext = {
+    let options: [CIContextOption: Any] = [
+      .cacheIntermediates: false,
+      .workingColorSpace: NSNull(),
+      .outputColorSpace: NSNull(),
+    ]
+    if let device = MTLCreateSystemDefaultDevice() {
+      return CIContext(mtlDevice: device, options: options)
+    }
+    return CIContext(options: options)
+  }()
+
+  private var pendingJPEG: Data?
+  private var decoding = false
+  private var latestBuffer: CVPixelBuffer?
+  private var currentPolicy: MonitorAssistPolicy = {
+    var policy = MonitorAssistPolicy()
+    policy.waveform = true
+    policy.trafficLights = true
+    policy.histogram = true
+    return policy
+  }()
+
+  func updatePolicy(
+    _ policy: MonitorAssistPolicy,
+    deliver: @escaping @Sendable (CGImage?, ScopeAssistBundle?) -> Void
+  ) {
+    lock.lock()
+    currentPolicy = policy
+    let buffer = latestBuffer
+    lock.unlock()
+    assistEngine.updatePolicy(effects: policy, transfer: .rec709)
+    if let buffer {
+      process(buffer, policy: policy, deliver: deliver)
+      if policy.image.falseColor {
+        decodeQueue.asyncAfter(deadline: .now() + .milliseconds(200)) { [weak self] in
+          guard let self else { return }
+          self.lock.lock()
+          let current = self.currentPolicy
+          let latest = self.latestBuffer
+          self.lock.unlock()
+          if current.image.falseColor, let latest {
+            self.process(latest, policy: current, deliver: deliver)
+          }
+        }
+      }
+    }
+  }
+
+  func submitJPEG(
+    _ jpeg: Data,
+    deliver: @escaping @Sendable (CGImage?, ScopeAssistBundle?) -> Void
+  ) {
+    lock.lock()
+    pendingJPEG = jpeg
+    let shouldStart = !decoding
+    if shouldStart { decoding = true }
+    lock.unlock()
+    guard shouldStart else { return }
+    decodeQueue.async { [weak self] in
+      self?.drain(deliver: deliver)
+    }
+  }
+
+  func submitPixelBuffer(
+    _ buffer: CVPixelBuffer,
+    deliver: @escaping @Sendable (CGImage?, ScopeAssistBundle?) -> Void
+  ) {
+    lock.lock()
+    latestBuffer = buffer
+    let policy = currentPolicy
+    lock.unlock()
+    process(buffer, policy: policy, deliver: deliver)
+  }
+
+  func clear() {
+    lock.lock()
+    pendingJPEG = nil
+    latestBuffer = nil
+    lock.unlock()
+  }
+
+  private func drain(deliver: @escaping @Sendable (CGImage?, ScopeAssistBundle?) -> Void) {
+    while true {
+      lock.lock()
+      let next = pendingJPEG
+      pendingJPEG = nil
+      let policy = currentPolicy
+      if next == nil {
+        decoding = false
+        lock.unlock()
+        return
+      }
+      lock.unlock()
+
+      guard let data = next else { continue }
+      if let buffer = decoder.decode(data) {
+        lock.lock()
+        latestBuffer = buffer
+        lock.unlock()
+        process(buffer, policy: policy, deliver: deliver)
+      } else if let source = CGImageSourceCreateWithData(data as CFData, nil),
+                let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil)
+      {
+        deliver(cgImage, nil)
+      }
+    }
+  }
+
+  private func process(
+    _ buffer: CVPixelBuffer,
+    policy: MonitorAssistPolicy,
+    deliver: @escaping @Sendable (CGImage?, ScopeAssistBundle?) -> Void
+  ) {
+    let context = ciContext
+    assistEngine.updatePolicy(effects: policy, transfer: .rec709)
+    assistEngine.submit(buffer, effects: nil, transfer: nil) { result in
+      let imageToRender: CIImage
+      if result.needsGPU {
+        if result.overlayOnly {
+          let base = CIImage(cvPixelBuffer: result.source, options: [.colorSpace: NSNull()])
+          imageToRender = result.output.composited(over: base)
+        } else {
+          imageToRender = result.output
+        }
+      } else {
+        imageToRender = CIImage(cvPixelBuffer: result.source, options: [.colorSpace: NSNull()])
+      }
+      let extent = imageToRender.extent
+      let rendered = extent.isEmpty ? nil : context.createCGImage(imageToRender, from: extent, format: .BGRA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+      deliver(rendered, result.bundle)
+    }
+  }
+
+  static func makePixelBuffer(from cgImage: CGImage) -> CVPixelBuffer? {
+    let width = cgImage.width
+    let height = cgImage.height
+    let attrs: [CFString: Any] = [
+      kCVPixelBufferCGImageCompatibilityKey: true,
+      kCVPixelBufferCGBitmapContextCompatibilityKey: true,
+      kCVPixelBufferMetalCompatibilityKey: true,
+    ]
+    var pixelBuffer: CVPixelBuffer?
+    let status = CVPixelBufferCreate(
+      kCFAllocatorDefault,
+      width,
+      height,
+      kCVPixelFormatType_32BGRA,
+      attrs as CFDictionary,
+      &pixelBuffer
+    )
+    guard status == kCVReturnSuccess, let buffer = pixelBuffer else { return nil }
+    CVPixelBufferLockBaseAddress(buffer, [])
+    defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+    guard let base = CVPixelBufferGetBaseAddress(buffer),
+          let context = CGContext(
+            data: base,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+          )
+    else { return nil }
+    context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+    return buffer
+  }
+}
+
+/// Coalesces live MJPEG frames through OpenCineApple's VideoToolbox decoder + Metal assist/scope engine.
+@MainActor final class LiveFrameBuffer: ObservableObject {
+  @Published private(set) var image: CGImage?
+  @Published private(set) var scopeBundle = ScopeAssistBundle.empty
+  @Published private(set) var scopeRevision: UInt64 = 0
+  @Published var policy: MonitorAssistPolicy = {
+    var p = MonitorAssistPolicy()
+    p.waveform = true
+    p.trafficLights = true
+    p.histogram = true
+    return p
+  }() {
+    didSet {
+      guard oldValue != policy else { return }
+      pipeline.updatePolicy(policy) { [weak self] cgImage, bundle in
+        Task { @MainActor [weak self] in
+          self?.apply(image: cgImage, bundle: bundle)
+        }
+      }
+    }
+  }
+
+  private let pipeline = OpenCineFramePipeline()
+  private var loadedStudioSample = false
+
+  nonisolated func submit(_ jpeg: Data) {
+    pipeline.submitJPEG(jpeg) { [weak self] cgImage, bundle in
+      Task { @MainActor [weak self] in
+        self?.apply(image: cgImage, bundle: bundle)
+      }
+    }
+  }
+
+  func loadStudioSampleIfNeeded() {
+    guard image == nil, !loadedStudioSample else { return }
+    loadedStudioSample = true
+    guard let url = Bundle.main.url(forResource: "15", withExtension: "webp", subdirectory: "Studio")
+            ?? Bundle.main.url(forResource: "16", withExtension: "webp", subdirectory: "Studio"),
+          let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+          let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
+          let buffer = OpenCineFramePipeline.makePixelBuffer(from: cgImage)
+    else { return }
+    pipeline.submitPixelBuffer(buffer) { [weak self] rendered, bundle in
+      Task { @MainActor [weak self] in
+        self?.apply(image: rendered ?? cgImage, bundle: bundle)
+      }
+    }
+  }
+
+  func clear() {
+    loadedStudioSample = false
+    pipeline.clear()
+    image = nil
+    scopeBundle = .empty
+    scopeRevision = 0
+  }
+
+  private func apply(image cgImage: CGImage?, bundle: ScopeAssistBundle?) {
+    if let cgImage {
+      self.image = cgImage
+    }
+    if let bundle {
+      self.scopeBundle = bundle
+      self.scopeRevision &+= 1
+    }
+  }
+}
+#else
 private final class FrameDecoder: @unchecked Sendable {
   private let queue = DispatchQueue(label: "com.fujimod.companion.liveview.decode", qos: .userInteractive)
   private let lock = NSLock()
@@ -45,7 +296,6 @@ private final class FrameDecoder: @unchecked Sendable {
   }
 }
 
-/// Coalesces live MJPEG frames off the main thread so the UI never queues stale frames.
 @MainActor final class LiveFrameBuffer: ObservableObject {
   @Published private(set) var image: CGImage?
   private let decoder = FrameDecoder()
@@ -63,6 +313,7 @@ private final class FrameDecoder: @unchecked Sendable {
     image = nil
   }
 }
+#endif
 
 final class RecordWorker: @unchecked Sendable {
   let token = fm_record_new()!
