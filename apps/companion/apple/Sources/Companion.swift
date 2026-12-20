@@ -92,7 +92,7 @@ struct Root: View {
         }
       }
     case .record:
-      RecordView(frameBuffer: session.liveFrame)
+      RecordProposalSwitcher(frameBuffer: session.liveFrame)
         .toolbar(.hidden, for: .tabBar)
     case .review:
       NavigationStack {
