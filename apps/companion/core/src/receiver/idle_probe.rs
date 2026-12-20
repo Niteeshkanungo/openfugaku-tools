@@ -1,7 +1,7 @@
 //! The camera owns the cadence. Only authenticated requests get a response.
 use super::{
-    Body, Connection, DEADLINE, Detail, Request, Result, Session, authenticate, frame_kind,
-    live_protocol,
+    Body, Connection, DEADLINE, Detail, Request, Result, Session, authenticate, benchmark,
+    diagnostics, frame_kind, live_protocol,
 };
 use prost::Message;
 use std::{
@@ -28,6 +28,12 @@ type PendingContact = Arc<Mutex<Option<(i64, Option<u32>, bool)>>>;
 // The worker's terminal error, shown in connection history with its message.
 type Failure = Arc<Mutex<Option<String>>>;
 
+enum Sample {
+    Event(&'static str, Fields),
+    // A payload after record probes: detail, offered, received, elapsed.
+    Benchmark(Detail, u32, u32, Duration),
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Receipt {
     instant: Instant,
@@ -42,8 +48,8 @@ impl Receipt {
     }
 }
 
-/// Disconnected-idle attempt record words, in wire order.
-const ATTEMPT_WORDS: [&str; 32] = [
+/// Words 0-10, shared by every record kind, in wire order.
+const COMMON_WORDS: [&str; 11] = [
     "magic",
     "version",
     "run",
@@ -55,6 +61,9 @@ const ATTEMPT_WORDS: [&str; 32] = [
     "failureCode",
     "wifiStatus",
     "linkState",
+];
+/// Words 11-31 of a disconnected-idle attempt (kinds 1-4).
+const ATTEMPT_WORDS: [&str; 21] = [
     "offMs",
     "stationStartedMs",
     "hotspotSeenMs",
@@ -77,9 +86,34 @@ const ATTEMPT_WORDS: [&str; 32] = [
     "sinceFailureMs",
     "flags",
 ];
+/// Words 11-31 of a transfer speed record (kind 5).
+const SPEED_WORDS: [&str; 21] = [
+    "cell",
+    "round",
+    "source",
+    "bytes",
+    "transferMs",
+    "sendCalls",
+    "shortSends",
+    "writableWaitMs",
+    "bestRssi",
+    "channel",
+    "frameBytes",
+    "sendCapacity",
+    "lowWater",
+    "readBytes",
+    "flags",
+    "power",
+    "driverPriority",
+    "cardReads",
+    "cardReadMs",
+    "cameraTime",
+    "longestSendMs",
+];
+const SPEED_KIND: u32 = 5;
 const ATTEMPT_MAGIC: u32 = 0x4253_4d46;
 const ATTEMPT_VERSION: u32 = 1;
-// Words the camera writes as signed int32.
+// Words the camera writes as signed int32 (RSSI is word 19 in every kind).
 const SIGNED_WORDS: [usize; 2] = [9, 19];
 
 /// One 128-byte attempt record, validated before it reaches diagnostics.
@@ -114,7 +148,13 @@ impl Attempt {
     }
 
     fn fields(&self, fields: &mut Fields) {
-        for (index, (name, word)) in ATTEMPT_WORDS.iter().zip(self.0).enumerate() {
+        let tail = if self.0[4] == SPEED_KIND {
+            &SPEED_WORDS
+        } else {
+            &ATTEMPT_WORDS
+        };
+        let names = COMMON_WORDS.iter().chain(tail);
+        for (index, (name, word)) in names.zip(self.0).enumerate() {
             let value = if SIGNED_WORDS.contains(&index) {
                 i64::from(word as i32)
             } else {
@@ -126,6 +166,9 @@ impl Attempt {
 
     /// One connection-history line from the decoded diagnostics fields.
     fn history(fields: &Fields) -> String {
+        if fields["kind"] == i64::from(SPEED_KIND) {
+            return Self::speed_history(fields);
+        }
         let kind = match fields["kind"] {
             1 => "baseline".into(),
             2 => "reconnect".into(),
@@ -133,6 +176,16 @@ impl Attempt {
             4 => "connected probe".into(),
             other => format!("kind {other}"),
         };
+        format!(
+            "Run {} · trial {} · {kind} · {} s · {}",
+            fields["run"],
+            fields["trial"],
+            fields["requestedOffSeconds"],
+            Self::verdict(fields)
+        )
+    }
+
+    fn verdict(fields: &Fields) -> String {
         let stage = match fields["failedStage"] {
             1 => "station start".into(),
             2 => "scan".into(),
@@ -144,7 +197,7 @@ impl Attempt {
             8 => "other".into(),
             other => format!("stage {other}"),
         };
-        let verdict = match fields["verdict"] {
+        match fields["verdict"] {
             0 => "pass".into(),
             1 => format!(
                 "failed at {stage} · code {} · Wi-Fi {} · link {}",
@@ -152,11 +205,31 @@ impl Attempt {
             ),
             2 => "canceled".into(),
             other => format!("verdict {other}"),
+        }
+    }
+
+    // Camera-clock throughput. MB/s is decimal megabytes per second.
+    fn speed_history(fields: &Fields) -> String {
+        let source = match fields["source"] {
+            1 => "RAM".into(),
+            2 => "SD card".into(),
+            3 => "SD card read".into(),
+            other => format!("source {other}"),
         };
-        format!(
-            "Run {} · trial {} · {kind} · {} s · {verdict}",
-            fields["run"], fields["trial"], fields["requestedOffSeconds"]
-        )
+        let (bytes, ms) = (fields["bytes"], fields["transferMs"]);
+        let rate = if (1..i64::from(u32::MAX)).contains(&ms) {
+            format!("{:.2} MB/s", bytes as f64 / ms as f64 / 1000.)
+        } else {
+            "no rate".into()
+        };
+        let mut line = format!(
+            "Cell {} · round {} · {source} · {bytes} bytes · {rate} · RSSI {}",
+            fields["cell"], fields["round"], fields["bestRssi"]
+        );
+        if fields["verdict"] != 0 {
+            line += &format!(" · {}", Self::verdict(fields));
+        }
+        line
     }
 }
 
@@ -208,7 +281,7 @@ pub(super) struct Worker {
     connection: u32,
     contact: PendingContact,
     failure: Failure,
-    samples: mpsc::Receiver<(&'static str, Fields)>,
+    samples: mpsc::Receiver<Sample>,
 }
 
 impl Worker {
@@ -233,17 +306,30 @@ impl Worker {
         let thread = thread::Builder::new()
             .name("idle-probe".into())
             .spawn(move || {
-                let result = run(&owner, session, start, first, LIMIT, |event, mut fields| {
-                    if event == "idle.Probe" {
-                        *pending.lock().unwrap() = Some((
-                            fields["receivedMs"],
-                            Some(fields["expectContactSeconds"] as u32),
-                            fields["benchmarkExpectation"] != 0,
-                        ));
-                    }
-                    fields.insert("connection".into(), connection.into());
-                    let _ = tx.try_send((event, fields));
-                });
+                let outcomes = tx.clone();
+                let mut payload = |detail, offered, received, elapsed| {
+                    let _ =
+                        outcomes.try_send(Sample::Benchmark(detail, offered, received, elapsed));
+                };
+                let result = run(
+                    &owner,
+                    session,
+                    start,
+                    first,
+                    LIMIT,
+                    |event, mut fields| {
+                        if event == "idle.Probe" {
+                            *pending.lock().unwrap() = Some((
+                                fields["receivedMs"],
+                                Some(fields["expectContactSeconds"] as u32),
+                                fields["benchmarkExpectation"] != 0,
+                            ));
+                        }
+                        fields.insert("connection".into(), connection.into());
+                        let _ = tx.try_send(Sample::Event(event, fields));
+                    },
+                    &mut payload,
+                );
                 if let Err(error) = result
                     && !owner.stopped.load(Ordering::Acquire)
                 {
@@ -273,11 +359,25 @@ impl Worker {
             monitor.probe_contact(self.connection, time_ms, seconds, benchmark);
             changed = true;
         }
-        for (event, fields) in self.samples.try_iter().take(QUEUE) {
-            if event == "benchmark.Attempt" {
-                monitor.history("Benchmark attempt", Attempt::history(&fields));
+        for sample in self.samples.try_iter().take(QUEUE) {
+            match sample {
+                Sample::Event(event, fields) => {
+                    if event == "benchmark.Attempt" {
+                        monitor.history("Benchmark attempt", Attempt::history(&fields));
+                    }
+                    monitor.record(event, fields);
+                }
+                Sample::Benchmark(detail, offered, received, elapsed) => {
+                    diagnostics::record_benchmark(
+                        monitor,
+                        self.connection,
+                        detail,
+                        offered,
+                        received,
+                        elapsed,
+                    );
+                }
             }
-            monitor.record(event, fields);
             changed = true;
         }
         // After the queued samples, so the failure follows the last probe.
@@ -396,6 +496,7 @@ fn run(
     mut contact: Contact,
     limit: Duration,
     mut report: impl FnMut(&'static str, Fields),
+    payload: benchmark::Report,
 ) -> Result<()> {
     let mut stream = Trial {
         socket: &endpoint.socket,
@@ -453,7 +554,35 @@ fn run(
             }
             let wire = live_protocol::read_frame(&mut first.as_slice().chain(&mut stream))?;
             session.verify(&mut stream, record, &wire)?;
-            let kind = frame_kind(&wire)?.0;
+            let (kind, mut value) = frame_kind(&wire)?;
+            if kind == 5 {
+                // Prost narrows a uint32 varint modulo 2^32. Reject a wider count.
+                if prost::encoding::decode_varint(&mut value)? > u64::from(u32::MAX) {
+                    detail = Detail::Oversized;
+                    return Err(live_protocol::WireError::Oversized.into());
+                }
+                let Some(Body::BenchmarkBytes(size)) = live_protocol::Frame::decode(wire)?.body
+                else {
+                    detail = Detail::WrongFrame;
+                    return Err("Expected a benchmark payload offer".into());
+                };
+                if let Some(invalid) = benchmark::size_detail(size) {
+                    payload(invalid, size, 0, Duration::ZERO);
+                    detail = invalid;
+                    return Err(format!("Invalid benchmark payload size {size}").into());
+                }
+                // The payload ends the connection. Each read gets the transfer deadline.
+                let Some(want) = record.checked_add(1) else {
+                    detail = Detail::RecordLimit;
+                    return Err("Idle record limit".into());
+                };
+                endpoint.socket.set_read_timeout(Some(DEADLINE))?;
+                let mut socket = &endpoint.socket;
+                benchmark::receive(&mut socket, &session, want, size, payload, || {
+                    endpoint.stopped.load(Ordering::Acquire)
+                })?;
+                return Ok(());
+            }
             let frame = live_protocol::Frame::decode(wire)?;
             if kind != 8 || frame.body != Some(Body::IdleProbe(true)) {
                 detail = Detail::WrongFrame;
@@ -551,7 +680,15 @@ pub fn idle_probe_once(
         socket: stream,
         stopped: AtomicBool::new(false),
     };
-    run(&endpoint, session, Receipt::now(), contact, LIMIT, report)
+    run(
+        &endpoint,
+        session,
+        Receipt::now(),
+        contact,
+        LIMIT,
+        report,
+        &mut |_, _, _, _| {},
+    )
 }
 
 #[cfg(test)]
@@ -694,6 +831,57 @@ mod tests {
         assert!(error(&[0; 64]).contains("length 64"));
     }
 
+    fn speed_words() -> [u32; 32] {
+        let mut words = attempt_words();
+        words[4] = 5;
+        words[6] = 0;
+        words[11] = 7; // cell
+        words[12] = 2; // round
+        words[13] = 1; // RAM
+        words[14] = 8_388_608;
+        words[15] = 16_777; // 0.50 MB/s
+        words
+    }
+
+    #[test]
+    fn speed_record_uses_speed_field_names() {
+        let mut fields = Fields::new();
+        Attempt::decode(&attempt_bytes(speed_words()))
+            .unwrap()
+            .fields(&mut fields);
+        assert_eq!(fields.len(), 32);
+        assert_eq!(fields["kind"], 5);
+        assert_eq!(fields["linkState"], 10);
+        assert_eq!(fields["cell"], 7);
+        assert_eq!(fields["round"], 2);
+        assert_eq!(fields["source"], 1);
+        assert_eq!(fields["bytes"], 8_388_608);
+        assert_eq!(fields["transferMs"], 16_777);
+        assert_eq!(fields["bestRssi"], -61);
+        assert_eq!(fields["longestSendMs"], 31);
+        assert!(!fields.contains_key("offMs") && !fields.contains_key("leaseMs"));
+        assert_eq!(
+            Attempt::history(&fields),
+            "Cell 7 · round 2 · RAM · 8388608 bytes · 0.50 MB/s · RSSI -61"
+        );
+        let mut words = speed_words();
+        words[6] = 1;
+        words[7] = 5;
+        words[8] = 12;
+        words[13] = 3;
+        words[14] = 0;
+        words[15] = u32::MAX;
+        let mut fields = Fields::new();
+        Attempt::decode(&attempt_bytes(words))
+            .unwrap()
+            .fields(&mut fields);
+        assert_eq!(
+            Attempt::history(&fields),
+            "Cell 7 · round 2 · SD card read · 0 bytes · no rate · RSSI -61 · \
+             failed at TCP · code 12 · Wi-Fi -7 · link 10"
+        );
+    }
+
     #[test]
     fn benchmark_expectation_marks_the_deadline() {
         for (flag, seconds, benchmark) in [
@@ -786,6 +974,7 @@ mod tests {
             },
             Duration::from_secs(1),
             |event, fields| log.push((event, fields)),
+            &mut |_, _, _, _| {},
         )
         .unwrap_err();
         assert_eq!(
@@ -831,6 +1020,94 @@ mod tests {
         let (event, end) = log.last().unwrap();
         assert_eq!(*event, "idle.End");
         assert_eq!(end["detail"], Detail::InvalidMetadata as i64);
+    }
+
+    // A record probe, then a payload on the same connection.
+    #[test]
+    fn payload_follows_record_probe_on_one_connection() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut camera = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        camera
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let endpoint = Endpoint {
+            socket: listener.accept().unwrap().0,
+            stopped: AtomicBool::new(false),
+        };
+        let session = Session::new(&KEY, &[1; 64]);
+        let first =
+            Contact::decode(&contact_frame(Some(0), Some(attempt_bytes(speed_words())))).unwrap();
+        session
+            .send_control(&mut camera, 3, Some(Body::BenchmarkBytes(100_000)))
+            .unwrap();
+        camera.write_all(&[0xa5; 100_000]).unwrap();
+        let mut log = vec![];
+        let mut outcomes = vec![];
+        run(
+            &endpoint,
+            Session::new(&KEY, &[1; 64]),
+            Receipt::now(),
+            first,
+            Duration::from_secs(5),
+            |event, fields| log.push((event, fields)),
+            &mut |detail, offered, received, elapsed| {
+                outcomes.push((detail, offered, received, elapsed))
+            },
+        )
+        .unwrap();
+        drop(endpoint);
+        reply(&mut camera, &session, 2);
+        let want = live_protocol::read_frame(&mut camera).unwrap();
+        session.verify(&mut camera, 4, &want).unwrap();
+        assert_eq!(
+            live_protocol::Frame::decode(want).unwrap().body,
+            Some(Body::Decision(1))
+        );
+        assert_eq!(
+            session.read(&mut camera, u32::MAX, |_| {}).unwrap(),
+            Some(Body::Decision(3))
+        );
+        assert_eq!(camera.read(&mut [0]).unwrap(), 0);
+        assert_eq!(
+            log.iter().map(|x| x.0).collect::<Vec<_>>(),
+            ["idle.Probe", "benchmark.Attempt", "idle.End"]
+        );
+        assert_eq!(log[1].1["cell"], 7);
+        assert_eq!(log[2].1["detail"], Detail::Success as i64);
+        assert_eq!(
+            outcomes.iter().map(|o| (o.0, o.2)).collect::<Vec<_>>(),
+            [(Detail::Started, 0), (Detail::Success, 100_000)]
+        );
+        assert!(outcomes[1].3 > Duration::ZERO);
+    }
+
+    #[test]
+    fn payload_after_probe_rejects_invalid_size() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut camera = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let endpoint = Endpoint {
+            socket: listener.accept().unwrap().0,
+            stopped: AtomicBool::new(false),
+        };
+        let session = Session::new(&KEY, &[1; 64]);
+        session
+            .send_control(&mut camera, 3, Some(Body::BenchmarkBytes(0)))
+            .unwrap();
+        let mut log = vec![];
+        let mut outcomes = vec![];
+        let error = run(
+            &endpoint,
+            Session::new(&KEY, &[1; 64]),
+            Receipt::now(),
+            Contact::default(),
+            Duration::from_secs(1),
+            |event, fields| log.push((event, fields)),
+            &mut |detail, offered, received, _| outcomes.push((detail, offered, received)),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "Invalid benchmark payload size 0");
+        assert_eq!(outcomes, [(Detail::BadLength, 0, 0)]);
+        assert_eq!(log.last().unwrap().1["detail"], Detail::BadLength as i64);
     }
 
     fn reply(camera: &mut TcpStream, session: &Session, record: u32) {
@@ -906,6 +1183,7 @@ mod tests {
                 }
                 log.push((event, fields));
             },
+            &mut |_, _, _, _| {},
         )
         .unwrap();
         drop(endpoint);
@@ -963,6 +1241,7 @@ mod tests {
                 Contact::default(),
                 Duration::from_millis(250),
                 |name, fields| log.push((name, fields)),
+                &mut |_, _, _, _| {},
             );
             drop(endpoint);
             assert_eq!(result.is_ok(), expected == Detail::Success);
@@ -982,6 +1261,119 @@ mod tests {
             }
             assert_eq!(camera.read(&mut [0]).unwrap(), 0);
         }
+    }
+
+    // One camera connection: authenticate without a hello, optionally send a
+    // record probe, then offer and send a payload and wait for BENCHMARK_DONE.
+    fn camera_payload(addr: std::net::SocketAddr, probe: bool, size: u32) {
+        let mut camera = TcpStream::connect(addr).unwrap();
+        camera
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut salt = [1; 64];
+        camera.write_all(&salt[..32]).unwrap();
+        camera.read_exact(&mut salt[32..]).unwrap();
+        let session = Session::new(&KEY, &salt);
+        assert_eq!(session.read(&mut camera, 0, |_| {}).unwrap(), None);
+        let mut record = 1;
+        if probe {
+            session
+                .send_contact(
+                    &mut camera,
+                    1,
+                    contact_frame(None, Some(attempt_bytes(speed_words()))),
+                )
+                .unwrap();
+            reply(&mut camera, &session, 2);
+            record = 3;
+        }
+        session
+            .send_control(&mut camera, record, Some(Body::BenchmarkBytes(size)))
+            .unwrap();
+        let want = live_protocol::read_frame(&mut camera).unwrap();
+        session.verify(&mut camera, record + 1, &want).unwrap();
+        assert_eq!(
+            live_protocol::Frame::decode(want).unwrap().body,
+            Some(Body::Decision(1))
+        );
+        camera.write_all(&vec![0xa5; size as usize]).unwrap();
+        assert_eq!(
+            session.read(&mut camera, u32::MAX, |_| {}).unwrap(),
+            Some(Body::Decision(3))
+        );
+    }
+
+    #[test]
+    fn back_to_back_payload_connections_are_each_timed() {
+        let folder = std::env::temp_dir().join(format!("speed-cells-{}", std::process::id()));
+        let listener = Listener {
+            socket: TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
+            camera: "test".into(),
+            key: &KEY,
+            folder: &folder,
+            trace: None,
+            probe: Default::default(),
+            push: Default::default(),
+        };
+        let shell = crate::Shell {
+            context: std::ptr::null_mut(),
+            callback: refresh,
+            core: &crate::Transfers::default(),
+            canceled: &AtomicBool::new(false),
+        };
+        let addr = listener.socket.local_addr().unwrap();
+        for (probe, size) in [(false, 70_000), (true, 50_000), (false, 30_000)] {
+            thread::scope(|scope| {
+                let peer = scope.spawn(move || camera_payload(addr, probe, size));
+                listener.accept(&shell).unwrap();
+                peer.join().unwrap();
+            });
+        }
+        // Collect the probe worker's payload outcome.
+        listener.stop_probe(&shell);
+        let monitor = shell.core.monitor();
+        let done: Vec<_> = monitor
+            .signals
+            .iter()
+            .filter(|d| {
+                d.event == "receiver.Benchmark" && d.fields["detail"] == Detail::Success as i64
+            })
+            .collect();
+        assert_eq!(
+            done.iter().map(|d| d.fields["bytes"]).collect::<Vec<_>>(),
+            [70_000, 50_000, 30_000]
+        );
+        let connections: std::collections::BTreeSet<_> =
+            done.iter().map(|d| d.fields["connection"]).collect();
+        assert_eq!(connections.len(), 3);
+        assert!(
+            done.iter()
+                .all(|d| d.fields["elapsedUs"] > 0 && d.fields["observedMs"] > 0)
+        );
+        assert!(
+            monitor
+                .signals
+                .iter()
+                .any(|d| d.event == "benchmark.Attempt"
+                    && d.fields["cell"] == 7
+                    && connections.contains(&d.fields["connection"]))
+        );
+        assert!(
+            monitor
+                .view
+                .history
+                .iter()
+                .any(|entry| entry.title == "Benchmark attempt"
+                    && entry.detail.starts_with("Cell 7"))
+        );
+        assert!(
+            !monitor
+                .view
+                .history
+                .iter()
+                .any(|entry| entry.title == "Idle probe")
+        );
+        assert!(!folder.exists());
     }
 
     extern "C" fn refresh(

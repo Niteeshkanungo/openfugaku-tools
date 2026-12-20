@@ -58,7 +58,11 @@ import XCTest
     XCTAssertEqual(records.count, 1)
     XCTAssertEqual(records[0].0, "phone.State")
     XCTAssertEqual(Set(records[0].1.keys),
-      ["hosting", "bridges", "protectedData", "batteryPermille", "batteryState", "lowPower", "appState"])
+      ["hosting", "bridges", "protectedData", "batteryPermille", "batteryState", "lowPower", "thermal",
+       "appState"])
+    XCTAssertEqual(records[0].1["thermal"], ProcessInfo.processInfo.thermalState.rawValue)
+    NotificationCenter.default.post(name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+    XCTAssertEqual(records.count, 1)
     XCTAssertNil(records[0].2)
     NotificationCenter.default.post(name: UIDevice.batteryLevelDidChangeNotification, object: nil)
     XCTAssertEqual(records.count, 1)

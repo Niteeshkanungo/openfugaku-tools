@@ -42,9 +42,12 @@ message Frame {
     Advisory advisory = 2;
     Offer offer = 3;
     Decision decision = 4;
-    // Alternative authenticated record 1. A WANT reply authorizes exactly
+    // Alternative authenticated record 1, after one depth-1 advisory or none.
+    // Without an advisory it may instead follow idle_probe exchanges, as the
+    // next odd record N. A WANT reply (record 2, or N+1) authorizes exactly
     // this many raw bytes (1..67108864), no framing and no Photos import.
-    // Final authenticated decision 4294967295 must be BENCHMARK_DONE.
+    // Final authenticated decision 4294967295 must be BENCHMARK_DONE, and
+    // the payload ends the connection.
     uint32 benchmark_bytes = 5;
     // Idle Sync session. Camera sends authenticated ready=true once (record 1).
     // The phone can then push any number of fixes without a camera request.

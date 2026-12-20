@@ -10,12 +10,13 @@ struct PhoneState: Equatable {
   var batteryPermille: Int // -1 unknown
   var batteryState: Int // UIDevice.BatteryState; -1 unknown
   var lowPower: Bool
+  var thermal: Int // ProcessInfo.ThermalState: 0 nominal, 1 fair, 2 serious, 3 critical
   var appState: Int // UIApplication.State
 
   var fields: [String: Int] {
     ["hosting": hosting, "bridges": bridges, "protectedData": protectedData ? 1 : 0,
      "batteryPermille": batteryPermille, "batteryState": batteryState,
-     "lowPower": lowPower ? 1 : 0, "appState": appState]
+     "lowPower": lowPower ? 1 : 0, "thermal": thermal, "appState": appState]
   }
 
   struct Interfaces: Equatable {
@@ -76,6 +77,7 @@ struct PhoneState: Equatable {
       UIDevice.batteryLevelDidChangeNotification,
       UIDevice.batteryStateDidChangeNotification,
       Notification.Name.NSProcessInfoPowerStateDidChange,
+      ProcessInfo.thermalStateDidChangeNotification,
       UIApplication.protectedDataDidBecomeAvailableNotification,
       UIApplication.protectedDataWillBecomeUnavailableNotification,
       UIApplication.didBecomeActiveNotification,
@@ -131,6 +133,7 @@ struct PhoneState: Equatable {
       batteryPermille: level < 0 ? -1 : Int((level * 1000).rounded()),
       batteryState: device.batteryState == .unknown ? -1 : device.batteryState.rawValue,
       lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
+      thermal: ProcessInfo.processInfo.thermalState.rawValue,
       appState: UIApplication.shared.applicationState.rawValue)
     guard state != last else { return }
     last = state
