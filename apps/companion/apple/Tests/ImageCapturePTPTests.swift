@@ -65,6 +65,78 @@ import XCTest
     XCTAssertEqual(writes, [Data([2, 0]), Data([1, 0])])
   }
 
+  func testRAWDevelopmentSavesBeforeAcknowledgment() async throws {
+    let destination = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: destination) }
+    let raf = Data("FUJIFILMCCD-RAW ".utf8) + Data(repeating: 3, count: 512)
+    let jpeg = Data([0xff, 0xd8, 0xff, 0xd9])
+    var profile = Data(repeating: 0, count: 0x201 + 4 * 32)
+    profile[0] = 32
+    var started = false
+    var acknowledged = false
+    let camera = ImageCapturePTP(nextID: 2) { command, payload, complete in
+      var data = Data()
+      switch UInt16(command[6]) | UInt16(command[7]) << 8 {
+      case 0x1001:
+        // Empty operations and events, two RAW properties, no format lists.
+        data = Data(repeating: 0, count: 19)
+        data += Data([2, 0, 0, 0, 0x83, 0xd1, 0x85, 0xd1])
+        data += Data(repeating: 0, count: 8)
+        for word in ["FUJIFILM", "X-T5", "1.00"] {
+          data.append(UInt8(word.utf16.count + 1))
+          data += word.data(using: .utf16LittleEndian)!
+          data += Data([0, 0])
+        }
+      case 0x1015:
+        data = command[12] == 0x6e ? Data([6]) : profile
+      case 0x900c:
+        XCTAssertEqual(payload?[4], 2)
+        XCTAssertEqual(payload?[5], 0xf8)
+      case 0x900d:
+        XCTAssertEqual(payload, raf)
+      case 0x1016 where command[12] == 0x85:
+        if let payload { profile = payload }
+      case 0x1016:
+        XCTAssertEqual(command[12], 0x83)
+        XCTAssertEqual(payload, Data([1, 0]))
+        started = true
+      case 0x1007:
+        data = started ? Data([1, 0, 0, 0, 4, 0, 0, 0]) : Data([0, 0, 0, 0])
+      case 0x1009:
+        XCTAssertEqual(command[12], 4)
+        data = jpeg
+      case 0x100b:
+        XCTAssertEqual(command[12], 4)
+        XCTAssertEqual(try? Data(contentsOf: destination), jpeg)
+        acknowledged = true
+      default: XCTFail("Unexpected RAW command")
+      }
+      complete(data, self.response(command), nil)
+    }
+    let saved = try await camera.develop(raf: raf, settingsJSON: Data("{}".utf8), destination: destination)
+    XCTAssertEqual(saved.format, "JPEG")
+    XCTAssertEqual(saved.bytes, jpeg.count)
+    XCTAssertTrue(acknowledged)
+  }
+
+  func testRejectOversizeReplyBeforePassingItToRust() async {
+    let camera = ImageCapturePTP(nextID: 1) { command, _, complete in
+      complete(Data(count: (4 << 20) + 1), self.response(command), nil)
+    }
+    do { _ = try await camera.thumbnail(handle: 123); XCTFail() }
+    catch { XCTAssertEqual(error as? ImageCapturePTP.Failure, .invalidReply) }
+  }
+
+  func testCancelPendingCommand() async {
+    let started = expectation(description: "Submitted")
+    let camera = ImageCapturePTP(nextID: 1, timeout: 3) { _, _, _ in started.fulfill() }
+    let task = Task { try await camera.storage() }
+    await fulfillment(of: [started], timeout: 1)
+    task.cancel()
+    do { _ = try await task.value; XCTFail() }
+    catch { XCTAssertEqual(error as? ImageCapturePTP.Failure, .disconnected) }
+  }
+
   func testWrongTransactionRetiresSession() async {
     var attempts = 0
     let camera = ImageCapturePTP(nextID: 4) { command, _, complete in
