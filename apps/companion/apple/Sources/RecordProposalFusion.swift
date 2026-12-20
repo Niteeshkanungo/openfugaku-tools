@@ -163,14 +163,19 @@ struct FusionFinder<Picture: View>: View {
     VStack(spacing: 0) {
       Spacer(minLength: 0)
       HStack(spacing: 12) {
-        if assists {
-          tools
-        } else if movie {
+        if movie {
           timer
           scope
           HStack(spacing: 0) { target("A"); target("B") }
         } else {
-          if let film {
+          if quick, let current, let index = current.options.firstIndex(where: { $0.label == current.value }) {
+            HStack(spacing: 7) {
+              Image(systemName: "square.stack")
+              Text("\(index + 1) / \(current.options.count)")
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .frame(width: 84, height: 44, alignment: .leading)
+          } else if let film {
             Button { setting = film.code; openQuick(true) } label: {
               HStack(spacing: 7) {
                 Image(systemName: "film").font(.system(size: 17))
@@ -186,10 +191,12 @@ struct FusionFinder<Picture: View>: View {
       .padding(.horizontal, 16)
       .frame(height: compact ? 44 : 66)
       Spacer(minLength: 0)
-      readouts(vertical: false)
-        .frame(height: compact ? 46 : 60)
-        .padding(.horizontal, 10)
-      dial.padding(.horizontal, 10)
+      HStack(spacing: 0) {
+        if assists { tools } else { readouts(vertical: false) }
+      }
+      .frame(height: compact ? 46 : 60)
+      .padding(.horizontal, 10)
+      dial.padding(.horizontal, 10).opacity(assists ? 0 : 1)
       Spacer(minLength: 0)
       modePicker(vertical: false)
       Spacer(minLength: 0)
@@ -241,7 +248,6 @@ struct FusionFinder<Picture: View>: View {
         dial.frame(maxWidth: min(400, size.width - 2 * (rail + 12) - safe.leading - safe.trailing))
           .background(.black.opacity(0.86), in: Capsule())
           .padding(.bottom, 8)
-          .onTapGesture(count: 2) { showDial = false }
       }
     }
     .padding(safe)
@@ -271,8 +277,11 @@ struct FusionFinder<Picture: View>: View {
       }
     }
     .padding(3)
-    .background(Color(white: 0.085), in: Capsule())
-    .modifier(FusionGlass())
+    .background {
+      Capsule().fill(Color(white: 0.095))
+        .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+        .modifier(FusionGlass())
+    }
   }
 
   private var timer: some View {
@@ -360,6 +369,16 @@ struct FusionFinder<Picture: View>: View {
           .frame(maxWidth: .infinity, maxHeight: .infinity)
           .background(active ? amber.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 12))
           .contentShape(Rectangle())
+        }
+        .contextMenu {
+          if quick && control.writable {
+            ForEach(control.options, id: \.value) { option in
+              Button(option.label) {
+                setting = control.code
+                send(.record(.command(.setProperty(code: control.code, value: option.value))))
+              }
+            }
+          }
         }
         .accessibilityLabel("\(control.label) \(control.value)")
         .accessibilityIdentifier("fusion.value.\(control.label.lowercased())")
@@ -618,11 +637,15 @@ struct FusionFinder<Picture: View>: View {
 
 private struct FusionGlass: ViewModifier {
   func body(content: Content) -> some View {
-    if #available(iOS 26.0, macOS 26.0, *) {
+    #if os(iOS)
+    if #available(iOS 26.0, *) {
       content.glassEffect(.regular.interactive(), in: .capsule)
     } else {
-      content.overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+      content
     }
+    #else
+    content
+    #endif
   }
 }
 
