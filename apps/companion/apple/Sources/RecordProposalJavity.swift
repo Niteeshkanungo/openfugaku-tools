@@ -102,15 +102,19 @@ struct JavityRecordView: View {
     .statusBarHidden(true)
     .onAppear {
       MonitorTheme.prepareResources()
+      #if DEBUG
       if session.studio && screen.phase != .idle {
         frameBuffer.loadStudioSampleIfNeeded()
       }
+      #endif
       if screen.isRecording { mode = .video }
     }
     .onChange(of: screen.phase) { _, phase in
+      #if DEBUG
       if session.studio && phase != .idle {
         frameBuffer.loadStudioSampleIfNeeded()
       }
+      #endif
     }
     .onChange(of: screen.isRecording) { _, recording in
       if recording { mode = .video }
