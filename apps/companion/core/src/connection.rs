@@ -448,6 +448,23 @@ impl Connection {
             Some(camera.address.clone())
         }
     }
+    pub(crate) fn record_target(&self) -> (Option<u32>, String, Option<String>, Option<String>) {
+        let destination = self
+            .custom_destination
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.automatic_destination.clone());
+        let camera = self
+            .launched
+            .then(|| self.directory.current().playback.clone())
+            .flatten();
+        (
+            self.remote_wifi.map(u32::from),
+            destination,
+            camera,
+            self.target(),
+        )
+    }
     fn can_select(&self) -> bool {
         !self.pairing
             && self.launched

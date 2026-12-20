@@ -92,13 +92,7 @@ struct Root: View {
         }
       }
     case .record:
-      NavigationStack {
-        ContentUnavailableView(
-          "Live View", systemImage: "camera.viewfinder",
-          description: Text("Remote shooting isn’t available for this connection.")
-        )
-        .navigationTitle(destination.title)
-      }
+      RecordProposalSwitcher(frameBuffer: session.liveFrame)
     case .review:
       NavigationStack {
         if let camera = session.view.preview {

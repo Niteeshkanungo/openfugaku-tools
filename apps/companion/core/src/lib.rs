@@ -14,6 +14,7 @@ mod pairing;
 mod preview;
 mod profiles;
 mod receiver;
+mod record;
 mod registration;
 #[cfg(target_os = "macos")]
 pub use receiver::benchmark_once;

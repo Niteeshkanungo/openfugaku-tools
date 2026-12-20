@@ -28,3 +28,12 @@ void fm_receive(const void *app, const void *receiver, const char *folder, const
                 const char *address, bool trace, void *context,
                 bool (*callback)(void *, const uint8_t *, size_t, void *publication));
 bool fm_gallery_action(const void *receiver, const uint8_t *input, size_t length);
+void *fm_record_new(void);
+bool fm_record_command(const void *handle, const uint8_t *input, size_t length);
+void fm_record_stop(const void *handle);
+void fm_record_free(void *handle);
+void fm_record_start(const void *handle, uint8_t transport, bool has_wifi, uint32_t wifi,
+                     const char *destination, const char *camera, const char *address,
+                     const uint8_t guid[16], void *context,
+                     void (*on_frame)(void *, const uint8_t *, size_t),
+                     void (*on_state)(void *, const uint8_t *, size_t));
