@@ -50,6 +50,8 @@ struct RecordView: View {
   @State private var scopeScales: [ScopeID: Double] = [:]
   @State private var orientationObserver = InterfaceOrientationObserver()
 
+  @Environment(\.recordTabsVisible) private var tabsVisible
+
   private var screen: RecordScreen { session.view.record }
 
   var body: some View {
@@ -71,7 +73,9 @@ struct RecordView: View {
           .offset(x: -safeArea.leading, y: -safeArea.top)
       }
     }
-    .ignoresSafeArea()
+    // Edge to edge, except above the tab bar while it shows.
+    .ignoresSafeArea(edges: tabsVisible ? [.top, .horizontal] : .all)
+    .background { MonitorTheme.canvas.ignoresSafeArea() }
     .statusBarHidden(true)
     .persistentSystemOverlays(.hidden)
     .onAppear {

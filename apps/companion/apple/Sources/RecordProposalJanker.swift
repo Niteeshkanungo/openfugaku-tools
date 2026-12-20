@@ -6,9 +6,12 @@ import MonitorPresentation
 import MonitorUI
 import OpenCineApple
 
-/// Janker's Record proposal: one camera screen with PHOTO and VIDEO modes, switched like
-/// the iPhone Camera app. Both modes share the picture, camera values and jog dial; VIDEO
-/// adds OpenCine's monitoring assists, live scopes, timecode and a recording tally.
+/// Janker's Record proposal, built around the X70's control ring: the shutter sits inside a
+/// ring you turn with your thumb, like the ring around the lens. Tap a camera value to choose
+/// what the ring turns; tap either side of the ring for one step. With Q open, the ring turns
+/// the selected Q setting instead, as the rear dial does in the camera's Q menu. PHOTO and
+/// VIDEO share the picture, ring and Q menu; VIDEO adds OpenCine's assists, scopes, timecode
+/// and a tally.
 struct JankerRecordView: View {
   @EnvironmentObject private var session: Session
   @ObservedObject var frameBuffer: LiveFrameBuffer
@@ -23,8 +26,11 @@ struct JankerRecordView: View {
   @AppStorage("JankerVideoWaveform") private var videoWaveform = true
   @AppStorage("JankerVideoHistogram") private var videoHistogram = true
 
-  @State private var selectedCode: UInt16?
-  @State private var jog: CGFloat = 0
+  @AppStorage("JankerRingCode") private var ringCode = 0x5010
+  @State private var ringAngle: Double = 0
+  @State private var ringLast: Double?
+  @State private var ringTravel: Double = 0
+  @State private var ringMoved: Double = 0
   @State private var jogSteps = 0
   @State private var blink = false
   @State private var quickMenuOpen = false
@@ -37,12 +43,17 @@ struct JankerRecordView: View {
 
   private static let accent = Color(red: 1, green: 0.8, blue: 0.24)
   private static let tally = Color(red: 1, green: 0.23, blue: 0.19)
-  private static let jogNotch: CGFloat = 16
+  /// Degrees of thumb travel per camera step.
+  private static let ringDetent: Double = 22
+  private static let ringOuter: CGFloat = 212
+  private static let arcRadius: CGFloat = 142
 
   private var screen: RecordScreen { session.view.record }
   private var live: Bool { screen.phase != .idle && screen.phase != .connecting }
-  private var selectedControl: RecordControl? {
-    selectedCode.flatMap { code in screen.controls.first { $0.code == code } }
+  /// The camera value the ring turns.
+  private var ringControl: RecordControl? {
+    screen.controls.first { Int($0.code) == ringCode } ?? screen.controls.first { $0.code == 0x5010 }
+      ?? screen.controls.first
   }
 
   var body: some View {
@@ -65,39 +76,37 @@ struct JankerRecordView: View {
   // MARK: - Layouts
 
   private func portrait(_ size: CGSize) -> some View {
-    let pictureWidth = size.width
-    let pictureHeight = pictureWidth / max(frameBuffer.sourceAspect, 0.1)
+    let pictureHeight = size.width / max(frameBuffer.sourceAspect, 0.1)
+    let deck = Self.arcRadius + 24 + Self.ringOuter / 2 + 6
+    let fixed = 36 + 4 + pictureHeight + 52 + deck + 34
+    let scopeStripFits = mode == .video && (videoWaveform || videoHistogram) && size.height - fixed >= 112
     return VStack(spacing: 0) {
       topBar
         .frame(height: 36)
         .padding(.horizontal, 16)
       Spacer(minLength: 4)
-      picture(CGSize(width: pictureWidth, height: pictureHeight), compactScopes: false)
-      valueStrip(axis: .horizontal)
-        .padding(.horizontal, 10)
-        .padding(.top, 10)
-      if mode == .video && (videoWaveform || videoHistogram) {
-        scopeStrip(width: pictureWidth)
+      picture(CGSize(width: size.width, height: pictureHeight), compactScopes: !scopeStripFits)
+      if scopeStripFits {
+        scopeStrip(width: size.width)
           .padding(.top, 10)
       }
-      Spacer(minLength: 8)
       tray
-        .frame(height: 56)
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
+        .frame(height: 44)
+        .padding(.top, 8)
         .opacity(quickMenuOpen ? 0 : 1)
         .allowsHitTesting(!quickMenuOpen)
+      Spacer(minLength: 0)
+      ringDeck(width: size.width)
       modeSwitch(axis: .horizontal)
-        .frame(height: 34)
-      bottomRow(axis: .horizontal)
-        .frame(height: 92)
-        .padding(.horizontal, 28)
+        .frame(height: 30)
+        .padding(.bottom, 4)
     }
     .frame(width: size.width, height: size.height)
     .overlay(alignment: .bottom) {
+      // Over the picture's lower edge, clear of the ring that turns the selected setting.
       if quickMenuOpen {
         quickMenu(width: size.width - 16)
-          .padding(.bottom, 92 + 34 + 4)
+          .padding(.bottom, 34 + 6 + Self.ringOuter + 8)
           .transition(.move(edge: .bottom).combined(with: .opacity))
       }
     }
@@ -122,7 +131,6 @@ struct JankerRecordView: View {
         tray
           .padding(.horizontal, 10)
           .padding(.vertical, 8)
-          .frame(width: selectedControl == nil ? nil : min(pictureSize.width - 180, 420))
           .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
           .padding(.bottom, 8 + safe.bottom)
           .opacity(quickMenuOpen ? 0 : 1)
@@ -157,15 +165,15 @@ struct JankerRecordView: View {
 
         VStack(spacing: 0) {
           reviewButton
-          Spacer(minLength: 8)
+          Spacer(minLength: 6)
           modeSwitch(axis: .vertical)
-          shutter
-            .padding(.vertical, 12)
-          Spacer(minLength: 8)
+          controlRing(outer: 112, shutterSize: 60)
+            .padding(.vertical, 10)
+          Spacer(minLength: 6)
           quickButton
         }
-        .padding(.vertical, 14)
-        .frame(width: 84)
+        .padding(.vertical, 12)
+        .frame(width: 112)
         .background(scrim(.trailing, .leading).padding(.trailing, -safe.trailing).ignoresSafeArea())
       }
       .frame(width: size.width, height: size.height)
@@ -514,7 +522,7 @@ struct JankerRecordView: View {
     .accessibilityIdentifier("janker.scope.histogram")
   }
 
-  // MARK: - Camera values and the jog dial
+  // MARK: - Camera values
 
   private func valueStrip(axis: Axis) -> some View {
     let layout = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 2)) : AnyLayout(VStackLayout(spacing: 2))
@@ -527,12 +535,9 @@ struct JankerRecordView: View {
   }
 
   private func valueCell(_ control: RecordControl, axis: Axis) -> some View {
-    let selected = selectedCode == control.code
+    let selected = ringControl?.code == control.code
     return Button {
-      withAnimation(.snappy(duration: 0.2)) {
-        selectedCode = selected ? nil : control.code
-        jog = 0
-      }
+      withAnimation(.snappy(duration: 0.2)) { ringCode = Int(control.code) }
     } label: {
       VStack(alignment: axis == .horizontal ? .center : .leading, spacing: 1) {
         Text(shortLabel(control))
@@ -556,91 +561,206 @@ struct JankerRecordView: View {
     }
     .buttonStyle(.plain)
     .accessibilityLabel("\(control.label) \(control.value)")
+    .accessibilityAddTraits(selected ? .isSelected : [])
     .accessibilityIdentifier("janker.value.\(control.label.lowercased())")
   }
 
-  /// The jog dial for the selected value, or the assist toggles when nothing is selected.
-  @ViewBuilder private var tray: some View {
-    if let control = selectedControl {
-      jogDial(control)
-    } else {
-      assistToggles
+  private var tray: some View { assistToggles }
+
+  // MARK: - Control ring
+
+  /// The camera values on an arc over the ring, the shutter inside it, and Review and Q
+  /// at its lower corners.
+  private func ringDeck(width: CGFloat) -> some View {
+    let top = Self.arcRadius + 24
+    let height = top + Self.ringOuter / 2 + 6
+    let controls = screen.controls
+    let last = max(controls.count - 1, 1)
+    return ZStack {
+      controlRing(outer: Self.ringOuter, shutterSize: 76)
+        .position(x: width / 2, y: top)
+      ForEach(Array(controls.enumerated()), id: \.element.code) { index, control in
+        let angle = (controls.count > 1 ? -160 + 140 * Double(index) / Double(last) : -90) * .pi / 180
+        ringChip(control)
+          .position(
+            x: width / 2 + Self.arcRadius * CGFloat(cos(angle)),
+            y: top + Self.arcRadius * CGFloat(sin(angle)))
+          .opacity(quickMenuOpen ? 0 : 1)
+          .allowsHitTesting(!quickMenuOpen)
+      }
+      reviewButton
+        .position(x: 46, y: height - 30)
+      quickButton
+        .position(x: width - 46, y: height - 30)
     }
+    .frame(width: width, height: height)
   }
 
-  private func jogDial(_ control: RecordControl) -> some View {
-    HStack(spacing: 10) {
-      jogButton("minus", label: "Decrease \(control.label)", id: "janker.jog.minus") {
-        step(control, increment: false)
+  private func ringChip(_ control: RecordControl) -> some View {
+    let selected = ringControl?.code == control.code
+    return Button {
+      withAnimation(.snappy(duration: 0.2)) { ringCode = Int(control.code) }
+    } label: {
+      VStack(spacing: 0) {
+        Text(shortLabel(control))
+          .font(.system(size: 9, weight: .bold))
+          .tracking(0.8)
+          .foregroundStyle(selected ? .black.opacity(0.6) : .white.opacity(0.5))
+        Text(displayValue(control))
+          .font(.system(size: 16, weight: .semibold).monospacedDigit())
+          .foregroundStyle(selected ? .black : .white.opacity(control.writable ? 1 : 0.55))
+          .lineLimit(1)
+          .minimumScaleFactor(0.6)
       }
-      .disabled(!control.writable)
-      ZStack {
-        if control.writable {
-          Canvas { context, size in
-            let phase = jog.truncatingRemainder(dividingBy: Self.jogNotch)
-            var x = size.width / 2 + phase - Self.jogNotch * ceil(size.width / 2 / Self.jogNotch)
-            var index = 0
-            while x <= size.width {
-              let major = (index % 5) == 0
-              let height: CGFloat = major ? 16 : 9
-              var tick = Path()
-              tick.move(to: CGPoint(x: x, y: (size.height - height) / 2))
-              tick.addLine(to: CGPoint(x: x, y: (size.height + height) / 2))
-              let fade = 1 - abs(x - size.width / 2) / (size.width / 2)
-              context.stroke(tick, with: .color(.white.opacity(0.15 + 0.6 * fade)), lineWidth: major ? 1.5 : 1)
-              x += Self.jogNotch
-              index += 1
-            }
-          }
-          Capsule()
-            .fill(Self.accent)
-            .frame(width: 2.5, height: 26)
-        } else {
-          Text("Set on the camera")
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(.white.opacity(0.6))
-        }
-      }
-      .frame(maxWidth: .infinity)
-      .frame(height: 40)
-      .contentShape(Rectangle())
-      .gesture(control.writable ? jogGesture(control) : nil)
-      .accessibilityIdentifier("janker.jog")
-      jogButton("plus", label: "Increase \(control.label)", id: "janker.jog.plus") {
-        step(control, increment: true)
-      }
-      .disabled(!control.writable)
-    }
-  }
-
-  private func jogGesture(_ control: RecordControl) -> some Gesture {
-    DragGesture(minimumDistance: 2)
-      .onChanged { value in
-        let previous = Int((jog / Self.jogNotch).rounded(.towardZero))
-        jog = value.translation.width
-        let current = Int((jog / Self.jogNotch).rounded(.towardZero))
-        // Dragging the ruler left brings higher values to the needle, like a lens ring.
-        for _ in 0..<abs(current - previous) {
-          step(control, increment: current < previous)
-        }
-      }
-      .onEnded { _ in withAnimation(.snappy) { jog = 0 } }
-  }
-
-  private func jogButton(_ symbol: String, label: String, id: String, action: @escaping () -> Void)
-    -> some View
-  {
-    Button(action: action) {
-      Image(systemName: symbol)
-        .font(.system(size: 15, weight: .semibold))
-        .foregroundStyle(.white)
-        .frame(width: 40, height: 40)
-        .background(Color.white.opacity(0.12), in: Circle())
+      .padding(.horizontal, 4)
+      .frame(width: 70, height: 42)
+      .background(
+        selected ? Self.accent : Color.white.opacity(0.08),
+        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
     .buttonStyle(.plain)
-    .disabled(!screen.canShoot)
-    .accessibilityLabel(label)
-    .accessibilityIdentifier(id)
+    .disabled(!live)
+    .accessibilityLabel("\(control.label) \(control.value)")
+    .accessibilityAddTraits(selected ? .isSelected : [])
+    .accessibilityIdentifier("janker.value.\(control.label.lowercased())")
+  }
+
+  /// What the ring turns: the selected Q setting while Q is open, otherwise the chosen
+  /// camera value.
+  private var ringTarget: RecordControl? {
+    if quickMenuOpen, let control = quickControls.first(where: { $0.code == quickCode }) {
+      return control
+    }
+    return ringControl
+  }
+
+  private func turnable(_ control: RecordControl?) -> Bool {
+    guard let control, control.writable else { return false }
+    return !isSetting(control) || !control.options.isEmpty
+  }
+
+  private func isSetting(_ control: RecordControl) -> Bool {
+    screen.settings.contains { $0.code == control.code }
+  }
+
+  /// A knurled ring around the shutter. Turning it steps the ring's target one detent at a
+  /// time; a tap on its left or right half steps once down or up.
+  private func controlRing(outer: CGFloat, shutterSize: CGFloat) -> some View {
+    let inner = shutterSize + 16
+    let ratio = inner / outer
+    let control = ringTarget
+    let enabled = live && screen.canShoot && turnable(control)
+    return ZStack {
+      RingShape(innerRatio: ratio)
+        .fill(Color.white.opacity(0.08), style: FillStyle(eoFill: true))
+      Canvas { context, canvas in
+        let center = CGPoint(x: canvas.width / 2, y: canvas.height / 2)
+        let r1 = outer / 2 - 5
+        let r0 = max(inner / 2 + 4, r1 - outer * 0.09)
+        for index in 0..<60 {
+          let angle = (Double(index) * 6 + ringAngle) * .pi / 180
+          let major = index % 5 == 0
+          var tick = Path()
+          tick.move(to: CGPoint(x: center.x + r0 * CGFloat(cos(angle)), y: center.y + r0 * CGFloat(sin(angle))))
+          tick.addLine(to: CGPoint(x: center.x + r1 * CGFloat(cos(angle)), y: center.y + r1 * CGFloat(sin(angle))))
+          context.stroke(tick, with: .color(.white.opacity(major ? 0.3 : 0.12)), lineWidth: major ? 1.5 : 1)
+        }
+      }
+      HStack {
+        ringGlyph("minus")
+        Spacer(minLength: 0)
+        ringGlyph("plus")
+      }
+      .frame(width: (outer + inner) / 2 + 22)
+      Capsule()
+        .fill(Self.accent)
+        .frame(width: 4, height: 11)
+        .offset(y: -outer / 2 + 9)
+    }
+    .frame(width: outer, height: outer)
+    .opacity(enabled ? 1 : 0.4)
+    .contentShape(RingShape(innerRatio: ratio), eoFill: true)
+    .gesture(ringGesture(outer: outer), including: enabled ? .all : .none)
+    .accessibilityElement()
+    .accessibilityLabel(control.map { "Control Ring, \(quickLabel($0))" } ?? "Control Ring")
+    .accessibilityValue(control.map(displayValue) ?? "")
+    .accessibilityAdjustableAction { direction in
+      guard enabled, let control else { return }
+      turnRing(control, increment: direction == .increment)
+    }
+    .accessibilityIdentifier("janker.ring")
+    .overlay { shutter(size: shutterSize) }
+  }
+
+  private func ringGlyph(_ symbol: String) -> some View {
+    Image(systemName: symbol)
+      .font(.system(size: 11, weight: .heavy))
+      .foregroundStyle(.white.opacity(0.75))
+      .frame(width: 22, height: 22)
+      .background(Color(white: 0.16), in: Circle())
+  }
+
+  private func ringGesture(outer: CGFloat) -> some Gesture {
+    DragGesture(minimumDistance: 0)
+      .onChanged { value in
+        guard let control = ringTarget else { return }
+        let degrees = atan2(value.location.y - outer / 2, value.location.x - outer / 2) * 180 / .pi
+        if let last = ringLast {
+          var delta = degrees - last
+          if delta > 180 { delta -= 360 }
+          if delta < -180 { delta += 360 }
+          ringAngle += delta
+          ringTravel += delta
+          ringMoved += abs(delta)
+          // Clockwise raises the value, as on the lens ring.
+          while ringTravel >= Self.ringDetent {
+            ringTravel -= Self.ringDetent
+            ringStep(control, increment: true)
+          }
+          while ringTravel <= -Self.ringDetent {
+            ringTravel += Self.ringDetent
+            ringStep(control, increment: false)
+          }
+        }
+        ringLast = degrees
+      }
+      .onEnded { value in
+        if ringMoved < 6, let control = ringTarget {
+          turnRing(control, increment: value.location.x > outer / 2)
+        }
+        ringLast = nil
+        ringTravel = 0
+        ringMoved = 0
+      }
+  }
+
+  /// One step, with the knurling turning a detent so the ring visibly moves.
+  private func turnRing(_ control: RecordControl, increment: Bool) {
+    withAnimation(.snappy(duration: 0.2)) { ringAngle += increment ? Self.ringDetent : -Self.ringDetent }
+    ringStep(control, increment: increment)
+  }
+
+  /// Steps a camera value, or moves a setting to the neighboring value the camera offers.
+  private func ringStep(_ control: RecordControl, increment: Bool) {
+    guard isSetting(control) else {
+      step(control, increment: increment)
+      return
+    }
+    guard let index = control.options.firstIndex(where: { $0.label == control.value }) else { return }
+    let next = index + (increment ? 1 : -1)
+    guard control.options.indices.contains(next) else { return }
+    session.record(.command(.setProperty(code: control.code, value: control.options[next].value)))
+    jogSteps += 1
+  }
+
+  private struct RingShape: Shape {
+    let innerRatio: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+      var path = Path(ellipseIn: rect)
+      path.addEllipse(in: rect.insetBy(dx: rect.width * (1 - innerRatio) / 2, dy: rect.height * (1 - innerRatio) / 2))
+      return path
+    }
   }
 
   private var assistToggles: some View {
@@ -702,18 +822,6 @@ struct JankerRecordView: View {
     .buttonStyle(.plain)
     .accessibilityAddTraits(mode == value ? .isSelected : [])
     .accessibilityIdentifier("janker.mode.\(value.rawValue)")
-  }
-
-  private func bottomRow(axis: Axis) -> some View {
-    let layout = axis == .horizontal ? AnyLayout(HStackLayout()) : AnyLayout(VStackLayout())
-    return layout {
-      reviewButton
-      Spacer()
-      shutter
-      Spacer()
-      quickButton
-    }
-    .padding(.vertical, axis == .vertical ? 18 : 0)
   }
 
   private var reviewButton: some View {
@@ -870,25 +978,26 @@ struct JankerRecordView: View {
       code: control.code, label: control.label, value: option.label, writable: control.writable, options: []))
   }
 
-  private var shutter: some View {
-    Button(action: shoot) {
+  private func shutter(size: CGFloat) -> some View {
+    let face = size * 0.815
+    return Button(action: shoot) {
       ZStack {
         Circle()
-          .strokeBorder(.white, lineWidth: 4)
-          .frame(width: 76, height: 76)
+          .strokeBorder(.white, lineWidth: size > 70 ? 4 : 3)
+          .frame(width: size, height: size)
         if mode == .photo {
           Circle()
             .fill(.white)
-            .frame(width: 62, height: 62)
+            .frame(width: face, height: face)
           if let timer = selfTimerSeconds {
             Text(timer)
-              .font(.system(size: 20, weight: .bold).monospacedDigit())
+              .font(.system(size: size * 0.26, weight: .bold).monospacedDigit())
               .foregroundStyle(.black)
           }
         } else {
-          RoundedRectangle(cornerRadius: screen.isRecording ? 7 : 31, style: .continuous)
+          RoundedRectangle(cornerRadius: screen.isRecording ? 7 : face / 2, style: .continuous)
             .fill(Self.tally)
-            .frame(width: screen.isRecording ? 30 : 62, height: screen.isRecording ? 30 : 62)
+            .frame(width: screen.isRecording ? face * 0.48 : face, height: screen.isRecording ? face * 0.48 : face)
         }
       }
       .animation(.snappy(duration: 0.2), value: screen.isRecording)
@@ -902,12 +1011,14 @@ struct JankerRecordView: View {
     .accessibilityIdentifier("janker.shutter")
   }
 
-  /// "2" or "10" while the camera's self-timer is on.
+  /// "2" or "10" while the camera's self-timer is set to one of its known durations; any
+  /// other value stays in the Q menu rather than being shown as seconds.
   private var selfTimerSeconds: String? {
-    guard let timer = screen.settings.first(where: { $0.code == 0x5012 }), timer.value != "Off" else {
-      return nil
+    switch screen.settings.first(where: { $0.code == 0x5012 })?.value {
+    case "2 Sec": "2"
+    case "10 Sec": "10"
+    default: nil
     }
-    return timer.value.split(separator: " ").first.map(String.init)
   }
 
   private struct ShutterPress: ButtonStyle {

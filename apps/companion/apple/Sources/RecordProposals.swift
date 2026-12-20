@@ -25,19 +25,39 @@ enum RecordProposal: String, CaseIterable, Identifiable {
 
 /// Shows the selected Record proposal with the switcher capsule over it.
 /// `-RecordProposal <id>` on the command line picks one at launch.
+///
+/// The tabs stay in portrait, where there is room for them, and step aside in landscape.
+/// The button beside the switcher hides them in portrait (full screen) and brings them
+/// back in landscape; rotating back to portrait restores the portrait choice.
 struct RecordProposalSwitcher: View {
   #if DEBUG
   @EnvironmentObject private var session: Session
   #endif
   @ObservedObject var frameBuffer: LiveFrameBuffer
   @AppStorage("RecordProposal") private var selection = RecordProposal.monitor.rawValue
+  @AppStorage("RecordFullScreen") private var portraitFullScreen = false
+  @Environment(\.verticalSizeClass) private var verticalSizeClass
+  @State private var landscapeTabs = false
+
+  private var landscape: Bool { verticalSizeClass == .compact }
+  private var tabsHidden: Bool { landscape ? !landscapeTabs : portraitFullScreen }
 
   private var proposal: RecordProposal { RecordProposal(rawValue: selection) ?? .monitor }
 
   var body: some View {
     proposalView
       .id(proposal)
-      .overlay(alignment: .top) { switcher }
+      .overlay(alignment: .top) {
+        HStack(spacing: 6) {
+          switcher
+          fullScreenButton
+        }
+        .padding(.top, 2)
+      }
+      .toolbar(tabsHidden ? .hidden : .visible, for: .tabBar)
+      .environment(\.recordTabsVisible, !tabsHidden)
+      .animation(.snappy(duration: 0.25), value: tabsHidden)
+      .onChange(of: landscape) { _, _ in landscapeTabs = false }
       #if DEBUG
       .onChange(of: session.view.record.phase, initial: true) { _, phase in
         if session.studio && phase != .idle { frameBuffer.loadStudioSampleIfNeeded() }
@@ -72,8 +92,28 @@ struct RecordProposalSwitcher: View {
       .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
     }
     .accessibilityIdentifier("record.proposal")
-    .padding(.top, 2)
   }
+
+  private var fullScreenButton: some View {
+    Button {
+      if landscape { landscapeTabs.toggle() } else { portraitFullScreen.toggle() }
+    } label: {
+      Image(systemName: tabsHidden ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+        .font(.system(size: 10, weight: .bold))
+        .foregroundStyle(.white.opacity(0.85))
+        .frame(width: 22, height: 22)
+        .background(.black.opacity(0.45), in: Circle())
+        .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+    }
+    .accessibilityLabel(tabsHidden ? "Show Tabs" : "Full Screen")
+    .accessibilityIdentifier("record.fullScreen")
+  }
+}
+
+extension EnvironmentValues {
+  /// Whether the tab bar shows under the Record screen, so a design that draws edge to edge
+  /// can stop above it.
+  @Entry var recordTabsVisible = false
 }
 
 /// The live picture, drawn by OpenCine's Metal presenter with the frame buffer's assists.

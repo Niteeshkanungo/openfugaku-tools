@@ -181,16 +181,18 @@ import XCTest
   func testRecordTab() {
     XCUIDevice.shared.orientation = .portrait
     let app = XCUIApplication()
-    app.launchArguments = ["-Studio", "success"]
+    app.launchArguments = ["-Studio", "success", "-RecordFullScreen", "NO"]
     app.launch()
     let tab = app.tabBars.buttons["Record"].firstMatch
     XCTAssertTrue(tab.waitForExistence(timeout: 10))
     tab.tap()
 
-    // The monitor takes the whole screen: no tab bar.
+    // The tabs stay in portrait; full screen hides them.
     let movie = app.buttons["record.movie"].firstMatch
     XCTAssertTrue(movie.waitForExistence(timeout: 5))
-    XCTAssertFalse(app.tabBars.firstMatch.isHittable)
+    XCTAssertTrue(app.tabBars.firstMatch.isHittable)
+    app.buttons["record.fullScreen"].tap()
+    XCTAssertTrue(app.tabBars.firstMatch.wait(for: \.isHittable, toEqual: false, timeout: 5))
     XCTAssertTrue(app.otherElements["record.scope.waveform"].waitForExistence(timeout: 5))
     sleep(1)
     capture("RecordPortrait")

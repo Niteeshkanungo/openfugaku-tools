@@ -22,7 +22,7 @@ import XCTest
   private func launchRecord(_ proposal: String, extra: [String] = []) -> XCUIApplication {
     XCUIDevice.shared.orientation = .portrait
     let app = XCUIApplication()
-    app.launchArguments = ["-Studio", "success", "-RecordProposal", proposal] + extra
+    app.launchArguments = ["-Studio", "success", "-RecordProposal", proposal, "-RecordFullScreen", "NO"] + extra
     app.launch()
     let tab = app.tabBars.buttons["Record"].firstMatch
     XCTAssertTrue(tab.waitForExistence(timeout: 10))
@@ -62,11 +62,22 @@ import XCTest
     XCTAssertTrue(app.buttons["janker.shutter"].waitForExistence(timeout: 5))
     sleep(2)
 
-    // A camera value opens the jog dial and steps the value.
-    app.buttons["janker.value.shutter"].tap()
-    app.buttons["janker.jog.plus"].tap()
-    XCTAssertTrue(app.staticTexts["1/500"].waitForExistence(timeout: 5))
+    // A camera value chooses what the ring turns; a tap on the ring's right half steps it up.
+    let shutterSpeed = app.buttons["janker.value.shutter"]
+    shutterSpeed.tap()
+    XCTAssertTrue(shutterSpeed.isSelected)
+    let ring = app.descendants(matching: .any)["janker.ring"].firstMatch
+    ring.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+    XCTAssertTrue(shutterSpeed.wait(for: \.label, toEqual: "Shutter 1/500", timeout: 5))
+    // Turning the ring a quarter clockwise steps it on.
+    let start = ring.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04))
+    start.press(forDuration: 0.05, thenDragTo: ring.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5)))
+    XCTAssertNotEqual(shutterSpeed.label, "Shutter 1/500")
     capture("janker-photo-dial-portrait")
+    app.buttons["record.fullScreen"].tap()
+    sleep(1)
+    capture("janker-photo-fullscreen-portrait")
+    app.buttons["record.fullScreen"].tap()
     rotate(.landscapeLeft)
     capture("janker-photo-dial-landscape")
 
@@ -78,6 +89,12 @@ import XCTest
     XCTAssertTrue(app.descendants(matching: .any)["janker.quickMenu"].firstMatch.waitForExistence(timeout: 5))
     app.buttons["janker.quick.film"].tap()
     app.buttons["janker.option.CLASSIC CHROME"].tap()
+    XCTAssertTrue(app.buttons["janker.film"].label.contains("CLASSIC CHROME"))
+    // With Q open the ring turns the selected setting: one step back from CLASSIC CHROME.
+    let quickRing = app.descendants(matching: .any)["janker.ring"].firstMatch
+    quickRing.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.5)).tap()
+    XCTAssertFalse(app.buttons["janker.film"].label.contains("CLASSIC CHROME"))
+    quickRing.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
     XCTAssertTrue(app.buttons["janker.film"].label.contains("CLASSIC CHROME"))
     app.buttons["janker.quick.timer"].tap()
     app.buttons["janker.option.10 Sec"].tap()
