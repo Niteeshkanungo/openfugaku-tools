@@ -1,7 +1,8 @@
+#if os(iOS)
 import CompanionTypes
+import MetalKit
 import SwiftUI
 
-#if DEBUG
 /// The competing Record screen designs. Each agent owns one view; the capsule at the
 /// top of the screen switches between them so they can be compared on the same feed.
 enum RecordProposal: String, CaseIterable, Identifiable {
@@ -25,7 +26,9 @@ enum RecordProposal: String, CaseIterable, Identifiable {
 /// Shows the selected Record proposal with the switcher capsule over it.
 /// `-RecordProposal <id>` on the command line picks one at launch.
 struct RecordProposalSwitcher: View {
+  #if DEBUG
   @EnvironmentObject private var session: Session
+  #endif
   @ObservedObject var frameBuffer: LiveFrameBuffer
   @AppStorage("RecordProposal") private var selection = RecordProposal.monitor.rawValue
 
@@ -35,20 +38,19 @@ struct RecordProposalSwitcher: View {
     proposalView
       .id(proposal)
       .overlay(alignment: .top) { switcher }
-      .onAppear(perform: loadStudioSample)
-      .onChange(of: session.view.record.phase) { _, _ in loadStudioSample() }
+      #if DEBUG
+      .onChange(of: session.view.record.phase, initial: true) { _, phase in
+        if session.studio && phase != .idle { frameBuffer.loadStudioSampleIfNeeded() }
+      }
+      #endif
   }
 
   @ViewBuilder private var proposalView: some View {
     switch proposal {
     case .monitor: RecordView(frameBuffer: frameBuffer)
-    #if os(iOS)
     case .javity: JavityRecordView(frameBuffer: frameBuffer)
     case .janker: JankerRecordView(frameBuffer: frameBuffer)
     case .cojex: CojexRecordView(frameBuffer: frameBuffer)
-    #else
-    case .javity, .janker, .cojex: RecordView(frameBuffer: frameBuffer)
-    #endif
     }
   }
 
@@ -72,17 +74,7 @@ struct RecordProposalSwitcher: View {
     .accessibilityIdentifier("record.proposal")
     .padding(.top, 2)
   }
-
-  private func loadStudioSample() {
-    #if os(iOS)
-    if session.studio && session.view.record.phase != .idle { frameBuffer.loadStudioSampleIfNeeded() }
-    #endif
-  }
 }
-#endif
-
-#if os(iOS)
-import MetalKit
 
 /// The live picture, drawn by OpenCine's Metal presenter with the frame buffer's assists.
 struct RecordLivePicture: UIViewRepresentable {

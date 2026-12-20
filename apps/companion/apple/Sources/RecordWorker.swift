@@ -465,8 +465,6 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
   }
 
   private let pipeline = OpenCineFramePipeline()
-  private var loadedStudioSample = false
-  private var studioFeed: Timer?
 
   func attachMetalView(_ view: MTKView) {
     pipeline.attach(view)
@@ -481,6 +479,10 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
       }
     }
   }
+
+  #if DEBUG
+  private var loadedStudioSample = false
+  private var studioFeed: Timer?
 
   func loadStudioSampleIfNeeded() {
     guard !hasFrame, !loadedStudioSample else { return }
@@ -512,6 +514,15 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
     studioFeed?.fire()
   }
 
+  private static func studioSampleArgument() -> String? {
+    let args = ProcessInfo.processInfo.arguments
+    guard let index = args.firstIndex(of: "-StudioSample"), args.indices.contains(index + 1) else {
+      return nil
+    }
+    return args[index + 1]
+  }
+  #endif
+
   private func measureFrame(at time: CFTimeInterval) {
     defer { lastFrameTime = time }
     guard let last = lastFrameTime, time > last, time - last < 2 else { return }
@@ -520,9 +531,11 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
   }
 
   func clear() {
+    #if DEBUG
     studioFeed?.invalidate()
     studioFeed = nil
     loadedStudioSample = false
+    #endif
     pipeline.clear()
     frameRate = nil
     lastFrameTime = nil
@@ -544,14 +557,6 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
       self.scopeBundle = bundle
       self.scopeRevision &+= 1
     }
-  }
-
-  private static func studioSampleArgument() -> String? {
-    let args = ProcessInfo.processInfo.arguments
-    guard let index = args.firstIndex(of: "-StudioSample"), args.indices.contains(index + 1) else {
-      return nil
-    }
-    return args[index + 1]
   }
 }
 #else
