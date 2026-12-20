@@ -778,7 +778,7 @@ struct RecordView: View {
     case .waveform: CGPoint(x: right, y: bottom)
     case .parade: CGPoint(x: right, y: top)
     case .vectorscope: CGPoint(x: left, y: top)
-    case .traffic: CGPoint(x: picture.midX, y: bottom)
+    case .traffic: CGPoint(x: left, y: picture.midY)
     }
   }
 

@@ -257,6 +257,7 @@ import XCTest
     let disp = app.buttons["record.disp"].firstMatch
     disp.tap()
     XCTAssertFalse(app.buttons["record.control.shutter"].exists)
+    sleep(1)
     capture("RecordClean")
     disp.tap()
 

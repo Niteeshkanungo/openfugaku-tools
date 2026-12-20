@@ -74,7 +74,8 @@ struct Root: View {
         case DeliveryActivity.cameraURL:
           session.send(.navigate(.camera))
         case DeliveryActivity.hotspotURL:
-          Task { await shortcuts.request(.hotspot) }        default:
+          Task { await shortcuts.request(.hotspot) }
+        default:
           shortcuts.handleError(url)
         }
       }
