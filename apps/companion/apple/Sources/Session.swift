@@ -102,7 +102,10 @@ import SwiftUI
     started = true
     Diagnostics.shared.start()
     #if DEBUG
-      if studio { return }
+      if studio {
+        showRequestedTab()
+        return
+      }
     #endif
     do {
       let local = defaults.string(forKey: "guid").flatMap(UUID.init(uuidString:))
@@ -163,15 +166,19 @@ import SwiftUI
       connect(.failure(error.localizedDescription))
     }
     #if DEBUG
-      if defaults.object(forKey: "ShowTab") != nil,
-        view.destinations.indices.contains(defaults.integer(forKey: "ShowTab"))
-      {
-        send(.navigate(view.destinations[defaults.integer(forKey: "ShowTab")].tab))
-      }
+      showRequestedTab()
       if defaults.bool(forKey: "ShowPairing") { connect(.pair) }
       if defaults.bool(forKey: "Geotag") { connect(.geotag(.record)) }
     #endif
   }
+  #if DEBUG
+    private func showRequestedTab() {
+      let index = defaults.integer(forKey: "ShowTab")
+      if defaults.object(forKey: "ShowTab") != nil, view.destinations.indices.contains(index) {
+        send(.navigate(view.destinations[index].tab))
+      }
+    }
+  #endif
   func recipe(_ input: LibraryEvent) { send(.library(input)) }
   func renameCamera(_ id: String, to name: String) {
     let name = name.trimmingCharacters(in: .whitespacesAndNewlines)

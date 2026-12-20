@@ -314,6 +314,9 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
   @Published private(set) var sourceAspect: CGFloat = 3.0 / 2.0
   @Published private(set) var scopeBundle = ScopeAssistBundle.empty
   @Published private(set) var scopeRevision: UInt64 = 0
+  /// Live frames per second, smoothed over recent frames; nil until two frames arrive.
+  @Published private(set) var frameRate: Double?
+  private var lastFrameTime: CFTimeInterval?
   @Published var policy: MonitorAssistPolicy = {
     var p = MonitorAssistPolicy()
     p.waveform = true
@@ -333,12 +336,15 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
 
   private let pipeline = OpenCineFramePipeline()
   private var loadedStudioSample = false
+  private var studioFeed: Timer?
 
   func attachMetalView(_ view: MTKView) {
     pipeline.attach(view)
   }
 
   nonisolated func submit(_ jpeg: Data) {
+    let arrival = CACurrentMediaTime()
+    Task { @MainActor [weak self] in self?.measureFrame(at: arrival) }
     pipeline.submitJPEG(jpeg) { [weak self] aspect, bundle in
       Task { @MainActor [weak self] in
         self?.apply(aspect: aspect, bundle: bundle)
@@ -359,16 +365,35 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
           let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
           let buffer = OpenCineFramePipeline.makePixelBuffer(from: cgImage)
     else { return }
-    pipeline.submitPixelBuffer(buffer) { [weak self] aspect, bundle in
+    let aspect = CGFloat(cgImage.width) / max(CGFloat(cgImage.height), 1)
+    // Design Studio repeats the sample as a 24 fps feed, so scopes, trails and the frame
+    // rate behave as they do with a camera.
+    studioFeed = Timer.scheduledTimer(withTimeInterval: 1.0 / 24.0, repeats: true) { [weak self] _ in
       Task { @MainActor [weak self] in
-        self?.apply(aspect: aspect ?? (CGFloat(cgImage.width) / max(CGFloat(cgImage.height), 1)), bundle: bundle)
+        guard let self else { return }
+        self.measureFrame(at: CACurrentMediaTime())
+        self.pipeline.submitPixelBuffer(buffer) { [weak self] decoded, bundle in
+          Task { @MainActor [weak self] in self?.apply(aspect: decoded ?? aspect, bundle: bundle) }
+        }
       }
     }
+    studioFeed?.fire()
+  }
+
+  private func measureFrame(at time: CFTimeInterval) {
+    defer { lastFrameTime = time }
+    guard let last = lastFrameTime, time > last, time - last < 2 else { return }
+    let instant = 1 / (time - last)
+    frameRate = frameRate.map { $0 * 0.9 + instant * 0.1 } ?? instant
   }
 
   func clear() {
+    studioFeed?.invalidate()
+    studioFeed = nil
     loadedStudioSample = false
     pipeline.clear()
+    frameRate = nil
+    lastFrameTime = nil
     hasFrame = false
     scopeBundle = .empty
     scopeRevision = 0

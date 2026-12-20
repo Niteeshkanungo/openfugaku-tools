@@ -187,111 +187,88 @@ import XCTest
     XCTAssertTrue(tab.waitForExistence(timeout: 10))
     tab.tap()
 
-    // Tab bar is hidden while monitoring.
+    // The monitor takes the whole screen: no tab bar.
     let movie = app.buttons["record.movie"].firstMatch
     XCTAssertTrue(movie.waitForExistence(timeout: 5))
     XCTAssertFalse(app.tabBars.firstMatch.isHittable)
+    XCTAssertTrue(app.otherElements["record.scope.waveform"].waitForExistence(timeout: 5))
     sleep(1)
-    capture("RecordPortraitLiveScopes")
+    capture("RecordPortrait")
 
-    // Exposure drawer open (MonitorCapturePanel) + writable Shutter & ISO stepping.
-    let shutterCell = app.buttons["record.control.shutter"].firstMatch
-    XCTAssertTrue(shutterCell.waitForExistence(timeout: 5))
-    shutterCell.tap()
-    let plusBtn = app.buttons["record.step.plus"].firstMatch
-    XCTAssertTrue(plusBtn.waitForExistence(timeout: 5))
-    plusBtn.tap()
-    sleep(1)
-    capture("RecordExposureDrawer")
-    // Also verify writable ISO steps cleanly, then close the drawer.
-    let isoCell = app.buttons["record.control.iso"].firstMatch
-    if isoCell.waitForExistence(timeout: 2) {
-      isoCell.tap()
-      if plusBtn.waitForExistence(timeout: 2) { plusBtn.tap() }
-      isoCell.tap()
-    } else {
-      shutterCell.tap()
+    // Camera values open their step drawer and step the value.
+    let shutter = app.buttons["record.control.shutter"].firstMatch
+    XCTAssertTrue(shutter.waitForExistence(timeout: 5))
+    shutter.tap()
+    let plus = app.buttons["record.step.plus"].firstMatch
+    XCTAssertTrue(plus.waitForExistence(timeout: 5))
+    plus.tap()
+    XCTAssertTrue(app.staticTexts["1/500"].waitForExistence(timeout: 5))
+    capture("RecordDrawer")
+    let iso = app.buttons["record.control.iso"].firstMatch
+    iso.tap()
+    plus.tap()
+    XCTAssertTrue(app.staticTexts["800"].waitForExistence(timeout: 5))
+    iso.tap()
+
+    let expand = app.buttons["record.assist.expand"].firstMatch
+    let collapse = app.buttons["record.assist.collapse"].firstMatch
+    func assists(_ ids: [String], screenshot: String? = nil) {
+      XCTAssertTrue(expand.waitForExistence(timeout: 5))
+      expand.tap()
+      for id in ids {
+        let button = app.buttons["record.assist.\(id)"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 5), id)
+        button.tap()
+      }
+      if let screenshot { capture(screenshot) }
+      if collapse.waitForExistence(timeout: 2) { collapse.tap() }
+      sleep(1)
     }
-    sleep(1)
 
-    // Open MonitorAssistPalette and toggle Parade + Vectorscope.
-    let expandAssists = app.buttons["record.assist.expand"].firstMatch
-    XCTAssertTrue(expandAssists.waitForExistence(timeout: 5))
-    expandAssists.tap()
-    sleep(1)
-
-    let parade = app.buttons["record.assist.parade"].firstMatch
-    let vectorscope = app.buttons["record.assist.vectorscope"].firstMatch
-    let waveform = app.buttons["record.assist.waveform"].firstMatch
-    let histogram = app.buttons["record.assist.histogram"].firstMatch
-    let traffic = app.buttons["record.assist.traffic"].firstMatch
-    XCTAssertTrue(parade.waitForExistence(timeout: 5))
-    waveform.tap()
-    histogram.tap()
-    traffic.tap()
-    parade.tap()
-    vectorscope.tap()
-    let collapseAssists = app.buttons["record.assist.collapse"].firstMatch
-    if collapseAssists.waitForExistence(timeout: 2) { collapseAssists.tap() }
-    sleep(1)
+    assists(["waveform", "histogram", "traffic", "parade", "vectorscope"], screenshot: "RecordAssistPalette")
+    XCTAssertTrue(app.otherElements["record.scope.parade"].exists)
+    XCTAssertTrue(app.otherElements["record.scope.vectorscope"].exists)
+    XCTAssertFalse(app.otherElements["record.scope.waveform"].exists)
     capture("RecordParadeVectorscope")
 
-    // False Color (GPU 64^3 scene-stop LUT + calibrated legend).
-    XCTAssertTrue(expandAssists.waitForExistence(timeout: 5))
-    expandAssists.tap()
+    assists(["parade", "vectorscope", "falseColor"])
+    XCTAssertTrue(app.otherElements["record.falseColorLegend"].waitForExistence(timeout: 5))
     sleep(1)
-    let falseColor = app.buttons["record.assist.falseColor"].firstMatch
-    XCTAssertTrue(falseColor.waitForExistence(timeout: 5))
-    parade.tap()
-    vectorscope.tap()
-    falseColor.tap()
-    if collapseAssists.waitForExistence(timeout: 2) { collapseAssists.tap() }
-    sleep(2)
     capture("RecordFalseColor")
 
-    // Focus Peaking + Zebras + Grid + 2.39:1 Frame Guides (clipped to picture).
-    XCTAssertTrue(expandAssists.waitForExistence(timeout: 5))
-    expandAssists.tap()
+    assists(["falseColor", "peaking", "zebras", "grid", "guides"])
     sleep(1)
-    falseColor.tap()
-    let peaking = app.buttons["record.assist.peaking"].firstMatch
-    let zebras = app.buttons["record.assist.zebras"].firstMatch
-    let grid = app.buttons["record.assist.grid"].firstMatch
-    let guides = app.buttons["record.assist.guides"].firstMatch
-    peaking.tap()
-    zebras.tap()
-    grid.tap()
-    guides.tap()
-    if collapseAssists.waitForExistence(timeout: 2) { collapseAssists.tap() }
-    sleep(1)
-    capture("RecordPeakingZebrasGrid")
-
-    // Turn overlays back off, restore Waveform + Histogram + Traffic, and test Recording tally.
-    XCTAssertTrue(expandAssists.waitForExistence(timeout: 5))
-    expandAssists.tap()
-    sleep(1)
-    peaking.tap()
-    zebras.tap()
-    grid.tap()
-    guides.tap()
-    waveform.tap()
-    histogram.tap()
-    traffic.tap()
-    if collapseAssists.waitForExistence(timeout: 2) { collapseAssists.tap() }
+    capture("RecordPeakingZebrasGuides")
+    assists(["peaking", "zebras", "grid", "guides", "waveform", "histogram", "traffic"])
 
     movie.tap()
-    let timecode = app.otherElements["record.timecode"].firstMatch
-    XCTAssertTrue(timecode.waitForExistence(timeout: 5) || app.staticTexts["00:00:00"].waitForExistence(timeout: 2))
+    XCTAssertTrue(app.staticTexts["REC"].waitForExistence(timeout: 5))
     sleep(1)
     capture("RecordPortraitRecording")
     movie.tap()
-    sleep(1)
+    XCTAssertTrue(app.staticTexts["STBY"].waitForExistence(timeout: 5))
 
-    // Landscape live scopes + recording.
+    let mode = app.buttons["record.mode"].firstMatch
+    mode.tap()
+    XCTAssertTrue(app.staticTexts["PHOTO"].waitForExistence(timeout: 5))
+    capture("RecordPhotoMode")
+    mode.tap()
+
+    let disp = app.buttons["record.disp"].firstMatch
+    disp.tap()
+    XCTAssertFalse(app.buttons["record.control.shutter"].exists)
+    capture("RecordClean")
+    disp.tap()
+
     XCUIDevice.shared.orientation = .landscapeLeft
     sleep(2)
-    capture("RecordLandscapeLiveScopes")
+    capture("RecordLandscape")
+    shutter.tap()
+    XCTAssertTrue(plus.waitForExistence(timeout: 5))
+    capture("RecordLandscapeDrawer")
+    shutter.tap()
     movie.tap()
+    XCTAssertTrue(app.staticTexts["REC"].waitForExistence(timeout: 5))
     sleep(1)
     capture("RecordLandscapeRecording")
     movie.tap()
