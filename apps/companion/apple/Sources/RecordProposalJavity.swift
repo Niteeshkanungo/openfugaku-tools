@@ -82,6 +82,27 @@ struct JavityRecordView: View {
   private let timerLabels = ["OFF", "2s", "10s"]
   private let flashLabels = ["OFF", "AUTO", "ON"]
 
+  private var isStudioPreview: Bool {
+    #if DEBUG
+      return session.studio != nil
+    #else
+      return false
+    #endif
+  }
+
+  private func reportedControl(_ code: UInt16) -> RecordControl? {
+    screen.controls.first(where: { $0.code == code })
+  }
+
+  private var filmSimControl: RecordControl? { reportedControl(0xd001) }
+  private var timerControl: RecordControl? { reportedControl(0x5012) }
+  private var flashControl: RecordControl? { reportedControl(0x500c) }
+
+  /// Primary exposure strip keeps SS/IRIS/EV/ISO/WB; Film Sim / Timer / Flash live in the Fujifilm ribbon & Q-Menu.
+  private var exposureControls: [RecordControl] {
+    screen.controls.filter { $0.code != 0xd001 && $0.code != 0x5012 && $0.code != 0x500c }
+  }
+
   private var activeFilmSim: FilmSimPreset {
     FilmSimPreset.all[filmSimIndex % FilmSimPreset.all.count]
   }
@@ -450,32 +471,62 @@ struct JavityRecordView: View {
 
   // MARK: - Fujifilm Photo Quick Ribbon & 2×4 Q-Menu
 
+  @ViewBuilder
   private func filmSimBadge(compact: Bool = false) -> some View {
-    Button {
-      filmSimIndex = (filmSimIndex + 1) % FilmSimPreset.all.count
-      session.record(.command(.stepProperty(code: 0xd001, increment: true)))
-    } label: {
-      HStack(spacing: 6) {
-        Text(activeFilmSim.code)
-          .font(MonitorTheme.font(9, weight: .bold))
-          .foregroundStyle(.black)
-          .padding(.horizontal, 5)
-          .padding(.vertical, 2)
-          .background(activeFilmSim.swatch, in: RoundedRectangle(cornerRadius: 4))
-        Text(compact ? activeFilmSim.shortName : activeFilmSim.name)
-          .font(MonitorTheme.font(compact ? 9.5 : 10, weight: .semibold))
-          .tracking(0.6)
-          .foregroundStyle(.white)
-          .lineLimit(1)
+    if let live = filmSimControl {
+      Button {
+        withAnimation(.easeOut(duration: 0.16)) {
+          selectedControlCode = selectedControlCode == live.code ? nil : live.code
+          if selectedControlCode != nil { showQMenu = false }
+        }
+      } label: {
+        HStack(spacing: 6) {
+          Text("FILM")
+            .font(MonitorTheme.font(8.5, weight: .bold))
+            .foregroundStyle(.black)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(dialAccent, in: RoundedRectangle(cornerRadius: 4))
+          Text(live.value.uppercased())
+            .font(MonitorTheme.font(compact ? 9.5 : 10, weight: .semibold))
+            .tracking(0.6)
+            .foregroundStyle(.white)
+            .lineLimit(1)
+        }
+        .padding(.horizontal, compact ? 8 : 9)
+        .padding(.vertical, 6)
+        .frame(maxWidth: compact ? 124 : nil, alignment: .leading)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(dialAccent.opacity(0.45), lineWidth: 0.75))
       }
-      .padding(.horizontal, compact ? 8 : 9)
-      .padding(.vertical, 6)
-      .frame(maxWidth: compact ? 124 : nil, alignment: .leading)
-      .background(.ultraThinMaterial, in: Capsule())
-      .overlay(Capsule().stroke(activeFilmSim.swatch.opacity(0.45), lineWidth: 0.75))
+      .buttonStyle(MonitorButtonStyle())
+      .accessibilityIdentifier("javity.filmsim")
+    } else if isStudioPreview {
+      Button {
+        filmSimIndex = (filmSimIndex + 1) % FilmSimPreset.all.count
+      } label: {
+        HStack(spacing: 6) {
+          Text(activeFilmSim.code)
+            .font(MonitorTheme.font(9, weight: .bold))
+            .foregroundStyle(.black)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(activeFilmSim.swatch, in: RoundedRectangle(cornerRadius: 4))
+          Text(compact ? activeFilmSim.shortName : activeFilmSim.name)
+            .font(MonitorTheme.font(compact ? 9.5 : 10, weight: .semibold))
+            .tracking(0.6)
+            .foregroundStyle(.white)
+            .lineLimit(1)
+        }
+        .padding(.horizontal, compact ? 8 : 9)
+        .padding(.vertical, 6)
+        .frame(maxWidth: compact ? 124 : nil, alignment: .leading)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(activeFilmSim.swatch.opacity(0.45), lineWidth: 0.75))
+      }
+      .buttonStyle(MonitorButtonStyle())
+      .accessibilityIdentifier("javity.filmsim")
     }
-    .buttonStyle(MonitorButtonStyle())
-    .accessibilityIdentifier("javity.filmsim")
   }
 
   private var photoQuickRibbon: some View {
@@ -484,43 +535,87 @@ struct JavityRecordView: View {
 
       Spacer(minLength: 4)
 
-      // Self-timer (0x5012)
-      Button {
-        timerIndex = (timerIndex + 1) % timerLabels.count
-        session.record(.command(.stepProperty(code: 0x5012, increment: true)))
-      } label: {
-        HStack(spacing: 4) {
-          Image(systemName: "timer")
-            .font(.system(size: 11, weight: .semibold))
-          Text(timerLabels[timerIndex])
-            .font(MonitorTheme.font(9.5, weight: .semibold))
+      // Self-timer (0x5012): live camera-confirmed readback opens dial; Studio preview cycles locally.
+      if let liveTimer = timerControl {
+        let active = liveTimer.value.uppercased() != "OFF"
+        Button {
+          withAnimation(.easeOut(duration: 0.16)) {
+            selectedControlCode = selectedControlCode == liveTimer.code ? nil : liveTimer.code
+            if selectedControlCode != nil { showQMenu = false }
+          }
+        } label: {
+          HStack(spacing: 4) {
+            Image(systemName: "timer")
+              .font(.system(size: 11, weight: .semibold))
+            Text(liveTimer.value)
+              .font(MonitorTheme.font(9.5, weight: .semibold))
+          }
+          .foregroundStyle(active ? dialAccent : .white.opacity(0.75))
+          .padding(.horizontal, 9)
+          .padding(.vertical, 6)
+          .background(.ultraThinMaterial, in: Capsule())
         }
-        .foregroundStyle(timerIndex > 0 ? dialAccent : .white.opacity(0.75))
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(.ultraThinMaterial, in: Capsule())
+        .buttonStyle(MonitorButtonStyle())
+        .accessibilityIdentifier("javity.timer")
+      } else if isStudioPreview {
+        Button {
+          timerIndex = (timerIndex + 1) % timerLabels.count
+        } label: {
+          HStack(spacing: 4) {
+            Image(systemName: "timer")
+              .font(.system(size: 11, weight: .semibold))
+            Text(timerLabels[timerIndex])
+              .font(MonitorTheme.font(9.5, weight: .semibold))
+          }
+          .foregroundStyle(timerIndex > 0 ? dialAccent : .white.opacity(0.75))
+          .padding(.horizontal, 9)
+          .padding(.vertical, 6)
+          .background(.ultraThinMaterial, in: Capsule())
+        }
+        .buttonStyle(MonitorButtonStyle())
+        .accessibilityIdentifier("javity.timer")
       }
-      .buttonStyle(MonitorButtonStyle())
-      .accessibilityIdentifier("javity.timer")
 
-      // Flash (0x500c)
-      Button {
-        flashIndex = (flashIndex + 1) % flashLabels.count
-        session.record(.command(.stepProperty(code: 0x500c, increment: true)))
-      } label: {
-        HStack(spacing: 4) {
-          Image(systemName: flashIndex == 0 ? "bolt.slash" : "bolt.fill")
-            .font(.system(size: 11, weight: .semibold))
-          Text(flashLabels[flashIndex])
-            .font(MonitorTheme.font(9.5, weight: .semibold))
+      // Flash (0x500c): live camera-confirmed readback opens dial; Studio preview cycles locally.
+      if let liveFlash = flashControl {
+        let active = liveFlash.value.uppercased() != "OFF"
+        Button {
+          withAnimation(.easeOut(duration: 0.16)) {
+            selectedControlCode = selectedControlCode == liveFlash.code ? nil : liveFlash.code
+            if selectedControlCode != nil { showQMenu = false }
+          }
+        } label: {
+          HStack(spacing: 4) {
+            Image(systemName: active ? "bolt.fill" : "bolt.slash")
+              .font(.system(size: 11, weight: .semibold))
+            Text(liveFlash.value)
+              .font(MonitorTheme.font(9.5, weight: .semibold))
+          }
+          .foregroundStyle(active ? dialAccent : .white.opacity(0.75))
+          .padding(.horizontal, 9)
+          .padding(.vertical, 6)
+          .background(.ultraThinMaterial, in: Capsule())
         }
-        .foregroundStyle(flashIndex > 0 ? dialAccent : .white.opacity(0.75))
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(.ultraThinMaterial, in: Capsule())
+        .buttonStyle(MonitorButtonStyle())
+        .accessibilityIdentifier("javity.flash")
+      } else if isStudioPreview {
+        Button {
+          flashIndex = (flashIndex + 1) % flashLabels.count
+        } label: {
+          HStack(spacing: 4) {
+            Image(systemName: flashIndex == 0 ? "bolt.slash" : "bolt.fill")
+              .font(.system(size: 11, weight: .semibold))
+            Text(flashLabels[flashIndex])
+              .font(MonitorTheme.font(9.5, weight: .semibold))
+          }
+          .foregroundStyle(flashIndex > 0 ? dialAccent : .white.opacity(0.75))
+          .padding(.horizontal, 9)
+          .padding(.vertical, 6)
+          .background(.ultraThinMaterial, in: Capsule())
+        }
+        .buttonStyle(MonitorButtonStyle())
+        .accessibilityIdentifier("javity.flash")
       }
-      .buttonStyle(MonitorButtonStyle())
-      .accessibilityIdentifier("javity.flash")
 
       // AF Unlock (0x9027) when a touch-AF point is set
       if screen.focusPoint != nil {
@@ -542,21 +637,49 @@ struct JavityRecordView: View {
   }
 
   /// Authentic Fujifilm 2×4 Q-Menu tile grid in the lower deck (never obscures the picture).
+  /// Live sessions only render camera-confirmed controls and phone-side monitor assists.
   private var qMenuGrid: some View {
     let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
     return LazyVGrid(columns: columns, spacing: 8) {
-      qTile(title: "FILM", value: activeFilmSim.code, active: true, tint: activeFilmSim.swatch) {
-        filmSimIndex = (filmSimIndex + 1) % FilmSimPreset.all.count
-        session.record(.command(.stepProperty(code: 0xd001, increment: true)))
+      if let liveFilm = filmSimControl {
+        qTile(title: "FILM", value: liveFilm.value.uppercased(), active: true) {
+          withAnimation(.easeOut(duration: 0.16)) {
+            selectedControlCode = liveFilm.code
+            showQMenu = false
+          }
+        }
+      } else if isStudioPreview {
+        qTile(title: "FILM", value: activeFilmSim.code, active: true, tint: activeFilmSim.swatch) {
+          filmSimIndex = (filmSimIndex + 1) % FilmSimPreset.all.count
+        }
       }
-      qTile(title: "TIMER", value: timerLabels[timerIndex], active: timerIndex > 0) {
-        timerIndex = (timerIndex + 1) % timerLabels.count
-        session.record(.command(.stepProperty(code: 0x5012, increment: true)))
+
+      if let liveTimer = timerControl {
+        qTile(title: "TIMER", value: liveTimer.value, active: liveTimer.value.uppercased() != "OFF") {
+          withAnimation(.easeOut(duration: 0.16)) {
+            selectedControlCode = liveTimer.code
+            showQMenu = false
+          }
+        }
+      } else if isStudioPreview {
+        qTile(title: "TIMER", value: timerLabels[timerIndex], active: timerIndex > 0) {
+          timerIndex = (timerIndex + 1) % timerLabels.count
+        }
       }
-      qTile(title: "FLASH", value: flashLabels[flashIndex], active: flashIndex > 0) {
-        flashIndex = (flashIndex + 1) % flashLabels.count
-        session.record(.command(.stepProperty(code: 0x500c, increment: true)))
+
+      if let liveFlash = flashControl {
+        qTile(title: "FLASH", value: liveFlash.value, active: liveFlash.value.uppercased() != "OFF") {
+          withAnimation(.easeOut(duration: 0.16)) {
+            selectedControlCode = liveFlash.code
+            showQMenu = false
+          }
+        }
+      } else if isStudioPreview {
+        qTile(title: "FLASH", value: flashLabels[flashIndex], active: flashIndex > 0) {
+          flashIndex = (flashIndex + 1) % flashLabels.count
+        }
       }
+
       qTile(title: "AF", value: screen.focusPoint == nil ? "MULTI" : "CLEAR", active: screen.focusPoint != nil) {
         session.record(.command(.unlockFocus))
       }
@@ -976,7 +1099,7 @@ struct JavityRecordView: View {
 
   private var exposureStrip: some View {
     HStack(spacing: 4) {
-      ForEach(screen.controls, id: \.code) { control in
+      ForEach(exposureControls, id: \.code) { control in
         let selected = selectedControlCode == control.code
         Button {
           withAnimation(.easeOut(duration: 0.16)) {
