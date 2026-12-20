@@ -278,9 +278,10 @@ struct FusionFinder<Picture: View>: View {
     }
     .padding(3)
     .background {
-      Capsule().fill(Color(white: 0.095))
-        .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
-        .modifier(FusionGlass())
+      let shape = RoundedRectangle(cornerRadius: vertical ? 18 : 20)
+      shape.fill(Color(white: 0.095))
+        .overlay(shape.strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+        .modifier(FusionGlass(shape: shape))
     }
   }
 
@@ -636,10 +637,12 @@ struct FusionFinder<Picture: View>: View {
 }
 
 private struct FusionGlass: ViewModifier {
+  let shape: RoundedRectangle
+
   func body(content: Content) -> some View {
     #if os(iOS)
     if #available(iOS 26.0, *) {
-      content.glassEffect(.regular.interactive(), in: .capsule)
+      content.glassEffect(.regular.interactive(), in: shape)
     } else {
       content
     }
@@ -700,6 +703,7 @@ private struct FusionDial: View {
     }
     .accessibilityLabel("\(delta > 0 ? "Increase" : "Decrease") \(control.label)")
     .accessibilityIdentifier(delta > 0 ? "fusion.plus" : "fusion.minus")
-    .disabled(quick && (delta > 0 ? control.options.last : control.options.first)?.label == control.value)
+    .disabled(quick && (control.options.isEmpty ||
+      (delta > 0 ? control.options.last : control.options.first)?.label == control.value))
   }
 }
