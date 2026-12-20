@@ -10,22 +10,6 @@ import OpenCineApple
 import OpenCineMedia
 import UIKit
 
-/// Fujifilm film-box palette for the Studio preview Film Simulation badge (`0xd001`).
-private struct FilmSimPreset: Equatable {
-  let code: String
-  let name: String
-  let shortName: String
-  let swatch: Color
-
-  static let all: [FilmSimPreset] = [
-    FilmSimPreset(code: "STD", name: "PROVIA", shortName: "PROVIA", swatch: Color(red: 0.16, green: 0.72, blue: 0.44)),
-    FilmSimPreset(code: "V", name: "VELVIA", shortName: "VELVIA", swatch: Color(red: 0.88, green: 0.24, blue: 0.32)),
-    FilmSimPreset(code: "S", name: "ASTIA", shortName: "ASTIA", swatch: Color(red: 0.86, green: 0.44, blue: 0.68)),
-    FilmSimPreset(code: "CC", name: "CLASSIC CHROME", shortName: "CHROME", swatch: Color(red: 0.56, green: 0.64, blue: 0.72)),
-    FilmSimPreset(code: "ACROS", name: "ACROS", shortName: "ACROS", swatch: Color(red: 0.82, green: 0.84, blue: 0.86)),
-  ]
-}
-
 /// Optical framing aspect ratios rendered cleanly over the 3:2 live viewfinder.
 private enum OpticalFrameGuide: String, CaseIterable {
   case full = "3:2"
@@ -75,9 +59,6 @@ struct JavityRecordView: View {
   @State private var selectedControlCode: UInt16?
   @State private var landscapeDialOpen = false
   @State private var shutterFlash = false
-  @State private var filmSimIndex = 3 // CLASSIC CHROME in Studio preview
-  @State private var timerIndex = 0   // OFF / 2s / 10s in Studio preview
-  @State private var flashIndex = 0   // OFF / AUTO / ON in Studio preview
   @State private var dialDragAccum: CGFloat = 0
   @State private var dialPhase: CGFloat = 0
   @State private var dialStepCount: Int = 0
@@ -87,19 +68,10 @@ struct JavityRecordView: View {
   private let gunmetalTop = Color(red: 0.11, green: 0.115, blue: 0.13)
   private let gunmetalBottom = Color(red: 0.065, green: 0.07, blue: 0.08)
   private let wellFill = Color(red: 0.045, green: 0.048, blue: 0.055)
-  private let timerLabels = ["OFF", "2s", "10s"]
-  private let flashLabels = ["OFF", "AUTO", "ON"]
-
-  private var isStudioPreview: Bool {
-    #if DEBUG
-      return session.studio
-    #else
-      return false
-    #endif
-  }
 
   private func reportedControl(_ code: UInt16) -> RecordControl? {
-    screen.controls.first(where: { $0.code == code })
+    screen.settings.first(where: { $0.code == code })
+      ?? screen.controls.first(where: { $0.code == code })
   }
 
   private var filmSimControl: RecordControl? { reportedControl(0xd001) }
@@ -111,18 +83,39 @@ struct JavityRecordView: View {
     screen.controls.filter { $0.code != 0xd001 && $0.code != 0x5012 && $0.code != 0x500c }
   }
 
-  /// Active control engaged on the always-ready Portrait knurled command wheel.
+  /// Active control engaged on the always-ready Portrait knurled command wheel / option picker.
   private var activeControl: RecordControl? {
     if let code = selectedControlCode,
-       let match = screen.controls.first(where: { $0.code == code })
+       let match = reportedControl(code)
     {
       return match
     }
     return exposureControls.first(where: { $0.writable }) ?? exposureControls.first
   }
 
-  private var activeFilmSim: FilmSimPreset {
-    FilmSimPreset.all[filmSimIndex % FilmSimPreset.all.count]
+  /// Film-box color swatch for a camera-reported Film Simulation value.
+  private func filmSimSwatch(for value: String) -> Color {
+    let upper = value.uppercased()
+    if upper.contains("VELVIA") || upper == "V" { return Color(red: 0.88, green: 0.24, blue: 0.32) }
+    if upper.contains("ASTIA") || upper == "S" { return Color(red: 0.86, green: 0.44, blue: 0.68) }
+    if upper.contains("CHROME") || upper == "CC" { return Color(red: 0.56, green: 0.64, blue: 0.72) }
+    if upper.contains("ACROS") || upper.contains("MONOCHROME") { return Color(red: 0.82, green: 0.84, blue: 0.86) }
+    if upper.contains("PROVIA") || upper.contains("STD") { return Color(red: 0.16, green: 0.72, blue: 0.44) }
+    return dialAccent
+  }
+
+  private func filmSimShortCode(for value: String) -> String {
+    let upper = value.uppercased()
+    if upper.contains("CLASSIC CHROME") { return "CC" }
+    if upper.contains("CLASSIC NEG") { return "NC" }
+    if upper.contains("PRO NEG. HI") { return "NH" }
+    if upper.contains("PRO NEG") { return "NS" }
+    if upper.contains("PROVIA") { return "STD" }
+    if upper.contains("VELVIA") { return "V" }
+    if upper.contains("ASTIA") { return "S" }
+    if upper.contains("ACROS") { return "A" }
+    if upper.contains("ETERNA") { return "E" }
+    return String(upper.prefix(4))
   }
 
   /// Parsed EV value (-3.0...+3.0) from camera-reported `0x5010` for the analog Fujifilm meter scale.
@@ -282,7 +275,7 @@ struct JavityRecordView: View {
               .padding(.bottom, 6)
           }
           #endif
-        } else if filmSimControl != nil || timerControl != nil || flashControl != nil || isStudioPreview || screen.focusPoint != nil {
+        } else if filmSimControl != nil || timerControl != nil || flashControl != nil || screen.focusPoint != nil {
           photoQuickRibbon
             .padding(.horizontal, 14)
             .padding(.bottom, 6)
@@ -597,6 +590,8 @@ struct JavityRecordView: View {
   @ViewBuilder
   private func filmSimBadge(compact: Bool = false) -> some View {
     if let live = filmSimControl {
+      let swatch = filmSimSwatch(for: live.value)
+      let code = filmSimShortCode(for: live.value)
       Button {
         withAnimation(.easeOut(duration: 0.16)) {
           selectedControlCode = live.code
@@ -605,12 +600,12 @@ struct JavityRecordView: View {
         }
       } label: {
         HStack(spacing: 6) {
-          Text("FILM")
+          Text(code)
             .font(MonitorTheme.font(8.5, weight: .bold))
             .foregroundStyle(.black)
             .padding(.horizontal, 5)
             .padding(.vertical, 2)
-            .background(dialAccent, in: RoundedRectangle(cornerRadius: 4))
+            .background(swatch, in: RoundedRectangle(cornerRadius: 4))
           Text(live.value.uppercased())
             .font(MonitorTheme.font(compact ? 9.5 : 10, weight: .semibold))
             .tracking(0.6)
@@ -621,32 +616,7 @@ struct JavityRecordView: View {
         .padding(.vertical, 5)
         .frame(maxWidth: compact ? 124 : nil, alignment: .leading)
         .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(dialAccent.opacity(0.45), lineWidth: 0.75))
-      }
-      .buttonStyle(MonitorButtonStyle())
-      .accessibilityIdentifier("javity.filmsim")
-    } else if isStudioPreview {
-      Button {
-        filmSimIndex = (filmSimIndex + 1) % FilmSimPreset.all.count
-      } label: {
-        HStack(spacing: 6) {
-          Text(activeFilmSim.code)
-            .font(MonitorTheme.font(9, weight: .bold))
-            .foregroundStyle(.black)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .background(activeFilmSim.swatch, in: RoundedRectangle(cornerRadius: 4))
-          Text(compact ? activeFilmSim.shortName : activeFilmSim.name)
-            .font(MonitorTheme.font(compact ? 9.5 : 10, weight: .semibold))
-            .tracking(0.6)
-            .foregroundStyle(.white)
-            .lineLimit(1)
-        }
-        .padding(.horizontal, compact ? 8 : 9)
-        .padding(.vertical, 5)
-        .frame(maxWidth: compact ? 124 : nil, alignment: .leading)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(activeFilmSim.swatch.opacity(0.45), lineWidth: 0.75))
+        .overlay(Capsule().stroke(swatch.opacity(0.5), lineWidth: 0.75))
       }
       .buttonStyle(MonitorButtonStyle())
       .accessibilityIdentifier("javity.filmsim")
@@ -681,23 +651,6 @@ struct JavityRecordView: View {
         }
         .buttonStyle(MonitorButtonStyle())
         .accessibilityIdentifier("javity.timer")
-      } else if isStudioPreview {
-        Button {
-          timerIndex = (timerIndex + 1) % timerLabels.count
-        } label: {
-          HStack(spacing: 4) {
-            Image(systemName: "timer")
-              .font(.system(size: 11, weight: .semibold))
-            Text(timerLabels[timerIndex])
-              .font(MonitorTheme.font(9.5, weight: .semibold))
-          }
-          .foregroundStyle(timerIndex > 0 ? dialAccent : .white.opacity(0.75))
-          .padding(.horizontal, 9)
-          .padding(.vertical, 5)
-          .background(.ultraThinMaterial, in: Capsule())
-        }
-        .buttonStyle(MonitorButtonStyle())
-        .accessibilityIdentifier("javity.timer")
       }
 
       if let liveFlash = flashControl {
@@ -716,23 +669,6 @@ struct JavityRecordView: View {
               .font(MonitorTheme.font(9.5, weight: .semibold))
           }
           .foregroundStyle(active ? dialAccent : .white.opacity(0.75))
-          .padding(.horizontal, 9)
-          .padding(.vertical, 5)
-          .background(.ultraThinMaterial, in: Capsule())
-        }
-        .buttonStyle(MonitorButtonStyle())
-        .accessibilityIdentifier("javity.flash")
-      } else if isStudioPreview {
-        Button {
-          flashIndex = (flashIndex + 1) % flashLabels.count
-        } label: {
-          HStack(spacing: 4) {
-            Image(systemName: flashIndex == 0 ? "bolt.slash" : "bolt.fill")
-              .font(.system(size: 11, weight: .semibold))
-            Text(flashLabels[flashIndex])
-              .font(MonitorTheme.font(9.5, weight: .semibold))
-          }
-          .foregroundStyle(flashIndex > 0 ? dialAccent : .white.opacity(0.75))
           .padding(.horizontal, 9)
           .padding(.vertical, 5)
           .background(.ultraThinMaterial, in: Capsule())
@@ -764,16 +700,17 @@ struct JavityRecordView: View {
     let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
     return LazyVGrid(columns: columns, spacing: 8) {
       if let liveFilm = filmSimControl {
-        qTile(title: "FILM", value: liveFilm.value.uppercased(), active: true) {
+        qTile(
+          title: "FILM",
+          value: filmSimShortCode(for: liveFilm.value),
+          active: true,
+          tint: filmSimSwatch(for: liveFilm.value)
+        ) {
           withAnimation(.easeOut(duration: 0.16)) {
             selectedControlCode = liveFilm.code
             landscapeDialOpen = true
             showQMenu = false
           }
-        }
-      } else if isStudioPreview {
-        qTile(title: "FILM", value: activeFilmSim.code, active: true, tint: activeFilmSim.swatch) {
-          filmSimIndex = (filmSimIndex + 1) % FilmSimPreset.all.count
         }
       }
 
@@ -785,10 +722,6 @@ struct JavityRecordView: View {
             showQMenu = false
           }
         }
-      } else if isStudioPreview {
-        qTile(title: "TIMER", value: timerLabels[timerIndex], active: timerIndex > 0) {
-          timerIndex = (timerIndex + 1) % timerLabels.count
-        }
       }
 
       if let liveFlash = flashControl {
@@ -798,10 +731,6 @@ struct JavityRecordView: View {
             landscapeDialOpen = true
             showQMenu = false
           }
-        }
-      } else if isStudioPreview {
-        qTile(title: "FLASH", value: flashLabels[flashIndex], active: flashIndex > 0) {
-          flashIndex = (flashIndex + 1) % flashLabels.count
         }
       }
 
@@ -1442,7 +1371,33 @@ struct JavityRecordView: View {
         }
       }
 
-      if control.writable {
+      if control.writable && (control.code == 0xd001 || control.code == 0x5012 || control.code == 0x500c) && !control.options.isEmpty {
+        // Direct 1-tap camera-offered choices for discrete Fujifilm settings (Film Sim, Timer, Flash)
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 6) {
+            ForEach(control.options, id: \.value) { option in
+              let current = option.label == control.value
+              Button {
+                dialStepCount += 1
+                session.record(.command(.setProperty(code: control.code, value: option.value)))
+              } label: {
+                Text(option.label)
+                  .font(MonitorTheme.font(10.5, weight: .semibold))
+                  .foregroundStyle(current ? .black : .white.opacity(0.85))
+                  .padding(.horizontal, 11)
+                  .frame(height: compact ? 32 : 38)
+                  .background(current ? dialAccent : wellFill, in: RoundedRectangle(cornerRadius: 9))
+                  .overlay(
+                    RoundedRectangle(cornerRadius: 9)
+                      .stroke(current ? dialAccent : Color.white.opacity(0.12), lineWidth: 0.75)
+                  )
+              }
+              .buttonStyle(MonitorButtonStyle())
+              .disabled(!screen.canShoot)
+            }
+          }
+        }
+      } else if control.writable {
         HStack(spacing: 10) {
           Button {
             dialStepCount += 1
