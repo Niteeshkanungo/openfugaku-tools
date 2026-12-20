@@ -48,6 +48,7 @@ pub unsafe extern "C" fn fm_prepare_photo(
 mod connection;
 mod geolocation;
 mod inspection;
+mod image_capture;
 #[cfg(feature = "jvm")]
 mod jvm;
 mod native;
