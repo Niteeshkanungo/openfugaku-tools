@@ -59,7 +59,6 @@ final class ImageCapturePTP: @unchecked Sendable {
       }
       camera.requestSendPTPCommand(command, outData: payload, completion: complete)
     }
-    camera.ptpEventHandler = { [weak self] packet in self?.receive(event: packet) }
   }
 
   init(nextID: UInt32, timeout: TimeInterval = 30, submit: @escaping Submit) {
