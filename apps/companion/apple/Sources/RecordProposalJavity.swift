@@ -65,9 +65,8 @@ struct JavityRecordView: View {
 
   private var screen: RecordScreen { session.view.record }
   private let dialAccent = Color(red: 0.96, green: 0.68, blue: 0.18)
-  private let gunmetalTop = Color(red: 0.11, green: 0.115, blue: 0.13)
-  private let gunmetalBottom = Color(red: 0.065, green: 0.07, blue: 0.08)
-  private let wellFill = Color(red: 0.045, green: 0.048, blue: 0.055)
+  private let surfaceFill = Color(white: 0.09)
+  private let wellFill = Color(white: 0.04)
 
   private func reportedControl(_ code: UInt16) -> RecordControl? {
     screen.settings.first(where: { $0.code == code })
@@ -161,7 +160,7 @@ struct JavityRecordView: View {
       let isPortrait = proxy.size.height >= proxy.size.width
 
       ZStack {
-        Color(red: 0.035, green: 0.038, blue: 0.044).ignoresSafeArea()
+        Color.black.ignoresSafeArea()
 
         #if os(iOS)
         if screen.isRecording && isPortrait {
@@ -471,7 +470,7 @@ struct JavityRecordView: View {
                 .frame(maxWidth: min(340, fitW - 20))
                 .padding(8)
                 .background(
-                  LinearGradient(colors: [gunmetalTop.opacity(0.94), gunmetalBottom.opacity(0.96)], startPoint: .top, endPoint: .bottom),
+                  surfaceFill.opacity(0.96),
                   in: RoundedRectangle(cornerRadius: 16)
                 )
                 .overlay(
@@ -851,13 +850,10 @@ struct JavityRecordView: View {
       #endif
     }
     .padding(10)
-    .background(
-      LinearGradient(colors: [gunmetalTop, gunmetalBottom], startPoint: .top, endPoint: .bottom),
-      in: RoundedRectangle(cornerRadius: 16)
-    )
+    .background(surfaceFill, in: RoundedRectangle(cornerRadius: 16))
     .overlay(
       RoundedRectangle(cornerRadius: 16)
-        .stroke(Color.white.opacity(0.14), lineWidth: 0.75)
+        .stroke(Color.white.opacity(0.16), lineWidth: 0.75)
     )
     .accessibilityIdentifier("javity.qMenu")
   }
@@ -1340,13 +1336,10 @@ struct JavityRecordView: View {
       }
     }
     .padding(10)
-    .background(
-      LinearGradient(colors: [gunmetalTop, gunmetalBottom], startPoint: .top, endPoint: .bottom),
-      in: RoundedRectangle(cornerRadius: 18)
-    )
+    .background(surfaceFill, in: RoundedRectangle(cornerRadius: 16))
     .overlay(
-      RoundedRectangle(cornerRadius: 18)
-        .stroke(Color.white.opacity(0.13), lineWidth: 0.75)
+      RoundedRectangle(cornerRadius: 16)
+        .stroke(Color.white.opacity(0.16), lineWidth: 0.75)
     )
   }
 
@@ -1520,42 +1513,30 @@ struct JavityRecordView: View {
             let spacing = w / CGFloat(tickCount)
 
             ZStack {
-              // Cylindrical metallic shading
-              LinearGradient(
-                colors: [
-                  Color.black.opacity(0.75),
-                  Color(red: 0.16, green: 0.17, blue: 0.19),
-                  Color(red: 0.22, green: 0.23, blue: 0.26),
-                  Color(red: 0.14, green: 0.15, blue: 0.17),
-                  Color.black.opacity(0.8),
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
-              )
+              wellFill
 
               HStack(spacing: 0) {
                 ForEach(0..<tickCount, id: \.self) { i in
                   let dist = abs(CGFloat(i) - CGFloat(tickCount - 1) / 2.0) / (CGFloat(tickCount) / 2.0)
-                  let alpha = max(0.12, 1.0 - dist * 0.82)
+                  let alpha = max(0.18, 1.0 - dist * 0.72)
                   let isMajor = (i + Int(dialPhase)) % 3 == 0
                   Rectangle()
-                    .fill(Color.white.opacity(isMajor ? alpha * 0.65 : alpha * 0.28))
-                    .frame(width: isMajor ? 1.5 : 1, height: isMajor ? h * 0.62 : h * 0.38)
+                    .fill(Color.white.opacity(isMajor ? alpha * 0.8 : alpha * 0.35))
+                    .frame(width: isMajor ? 1.5 : 1, height: isMajor ? h * 0.58 : h * 0.34)
                   if i < tickCount - 1 { Spacer(minLength: 0) }
                 }
               }
               .padding(.horizontal, spacing * 0.4)
 
-              // Center amber engraved index line
+              // Sharp amber center index
               Rectangle()
                 .fill(dialAccent)
-                .frame(width: 2.5, height: h * 0.86)
-                .shadow(color: dialAccent.opacity(0.6), radius: 3)
+                .frame(width: 2, height: h * 0.82)
             }
             .clipShape(RoundedRectangle(cornerRadius: 9))
             .overlay(
               RoundedRectangle(cornerRadius: 9)
-                .stroke(Color.white.opacity(0.14), lineWidth: 0.75)
+                .stroke(Color.white.opacity(0.18), lineWidth: 0.75)
             )
             .contentShape(Rectangle())
             .gesture(
@@ -1665,7 +1646,7 @@ struct JavityRecordView: View {
       }
     }
     .padding(3)
-    .background(gunmetalTop, in: Capsule())
+    .background(surfaceFill, in: Capsule())
     .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.75))
   }
 
@@ -1698,7 +1679,7 @@ struct JavityRecordView: View {
       }
     }
     .padding(3)
-    .background(gunmetalTop, in: RoundedRectangle(cornerRadius: 16))
+    .background(surfaceFill, in: RoundedRectangle(cornerRadius: 16))
     .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.14), lineWidth: 0.75))
   }
 
@@ -1716,7 +1697,7 @@ struct JavityRecordView: View {
             .foregroundStyle(frameBuffer.policy.image.falseColor ? .black : .white)
             .frame(width: 48, height: 48)
             .background(
-              frameBuffer.policy.image.falseColor ? dialAccent : gunmetalTop,
+              frameBuffer.policy.image.falseColor ? dialAccent : surfaceFill,
               in: Circle()
             )
             .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
@@ -1746,7 +1727,7 @@ struct JavityRecordView: View {
         .font(MonitorTheme.font(diameter >= 46 ? 15 : 13, weight: .bold))
         .foregroundStyle(showQMenu ? .black : .white)
         .frame(width: diameter, height: diameter)
-        .background(showQMenu ? dialAccent : gunmetalTop, in: Circle())
+        .background(showQMenu ? dialAccent : surfaceFill, in: Circle())
         .overlay(Circle().stroke(showQMenu ? dialAccent : Color.white.opacity(0.18), lineWidth: 1))
     }
     .buttonStyle(MonitorButtonStyle())
@@ -1762,7 +1743,7 @@ struct JavityRecordView: View {
         .font(MonitorTheme.font(diameter >= 46 ? 12 : 11, weight: .bold))
         .foregroundStyle(loupeZoom > 1.05 ? .black : .white)
         .frame(width: diameter, height: diameter)
-        .background(loupeZoom > 1.05 ? dialAccent : gunmetalTop, in: Circle())
+        .background(loupeZoom > 1.05 ? dialAccent : surfaceFill, in: Circle())
         .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
     }
     .buttonStyle(MonitorButtonStyle())
@@ -1781,37 +1762,15 @@ struct JavityRecordView: View {
       }
     } label: {
       if mode == .photo {
-        // Machined Fujifilm anodized collar + concave threaded soft-release shutter button
+        // Flat, crisp iOS / Fujifilm camera shutter button (no gradients, no inner dot)
         ZStack {
           Circle()
-            .stroke(
-              LinearGradient(
-                colors: [Color.white.opacity(0.95), Color.white.opacity(0.45)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-              ),
-              lineWidth: 3.5
-            )
+            .stroke(Color.white, lineWidth: 3)
             .frame(width: diameter, height: diameter)
 
           Circle()
-            .fill(
-              RadialGradient(
-                colors: [Color(red: 0.96, green: 0.96, blue: 0.97), Color(red: 0.78, green: 0.79, blue: 0.82)],
-                center: .center,
-                startRadius: 2,
-                endRadius: diameter * 0.45
-              )
-            )
-            .frame(width: diameter - 11, height: diameter - 11)
-
-          // Iconic threaded cable-release red accent collar dot
-          Circle()
-            .stroke(Color.black.opacity(0.22), lineWidth: 1)
-            .frame(width: 14, height: 14)
-          Circle()
-            .fill(MonitorTheme.recording.opacity(0.9))
-            .frame(width: 7, height: 7)
+            .fill(Color.white)
+            .frame(width: diameter - 10, height: diameter - 10)
         }
       } else {
         #if os(iOS)
@@ -1844,7 +1803,7 @@ struct JavityRecordView: View {
     } label: {
       ZStack {
         Circle()
-          .fill(gunmetalTop)
+          .fill(surfaceFill)
           .frame(width: 48, height: 48)
           .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
         if mode == .photo {
