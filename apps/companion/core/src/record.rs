@@ -3,7 +3,7 @@ pub(crate) mod worker;
 
 use crux_core::capability::Operation;
 use facet::Facet;
-use fujimod_ptp::{Property, Value};
+use fujimod_ptp::{Property, PropertyForm, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -52,6 +52,7 @@ pub enum RecordCommand {
     StepShutter(bool),
     StepAperture(bool),
     StepCompensation(bool),
+    StepProperty { code: u16, increment: bool },
     Focus { column: u8, row: u8 },
     UnlockFocus,
 }
@@ -160,13 +161,13 @@ impl Recorder {
                     code: 0x500f,
                     label: "ISO".into(),
                     value: "400".into(),
-                    writable: false,
+                    writable: true,
                 },
                 RecordControl {
                     code: 0x5005,
                     label: "WB".into(),
                     value: "Auto".into(),
-                    writable: false,
+                    writable: true,
                 },
             ],
             frame_count: 120,
@@ -293,6 +294,45 @@ impl Recorder {
                         RecordCommand::Shutter => {
                             self.status = "Photo captured".into();
                         }
+                        RecordCommand::StepShutter(inc) => {
+                            step_studio_control(
+                                &mut self.controls,
+                                0x500d,
+                                &["1/30", "1/60", "1/125", "1/250", "1/500", "1/1000"],
+                                inc,
+                            );
+                        }
+                        RecordCommand::StepAperture(inc) => {
+                            step_studio_control(
+                                &mut self.controls,
+                                0x5007,
+                                &["f/2.8", "f/4", "f/5.6", "f/8", "f/11", "f/16"],
+                                inc,
+                            );
+                        }
+                        RecordCommand::StepCompensation(inc) => {
+                            step_studio_control(
+                                &mut self.controls,
+                                0x5010,
+                                &["-1.0", "-0.7", "-0.3", "0.0", "+0.3", "+0.7", "+1.0"],
+                                inc,
+                            );
+                        }
+                        RecordCommand::StepProperty { code, increment } => match code {
+                            0x500f | 0xd02a => step_studio_control(
+                                &mut self.controls,
+                                code,
+                                &["200", "400", "800", "1600", "3200", "6400"],
+                                increment,
+                            ),
+                            0x5005 => step_studio_control(
+                                &mut self.controls,
+                                code,
+                                &["Auto", "Daylight", "Shade", "Fluorescent 1", "Incandescent", "Custom"],
+                                increment,
+                            ),
+                            _ => {}
+                        },
                         _ => {}
                     }
                     return (None, false);
@@ -405,6 +445,13 @@ impl ControlTracker {
         }
     }
 
+    pub(crate) fn apply_value(&mut self, code: u16, value: &Value, writable: bool) {
+        if control_label(code).is_some() {
+            self.values
+                .insert(code, (format_property_value(code, value), writable));
+        }
+    }
+
     pub(crate) fn snapshot(&self) -> Vec<RecordControl> {
         const ORDER: &[(u16, u16)] = &[
             (0x500d, 0xd219), // Shutter speed
@@ -510,6 +557,103 @@ fn format_raw_value(code: u16, raw: u32) -> String {
             other => format!("0x{other:04x}"),
         },
         _ => raw.to_string(),
+    }
+}
+
+fn step_studio_control(controls: &mut [RecordControl], code: u16, values: &[&str], increment: bool) {
+    let Some(control) = controls.iter_mut().find(|c| c.code == code && c.writable) else {
+        return;
+    };
+    let idx = values
+        .iter()
+        .position(|v| *v == control.value)
+        .unwrap_or(0);
+    let next = if increment {
+        (idx + 1).min(values.len().saturating_sub(1))
+    } else {
+        idx.saturating_sub(1)
+    };
+    control.value = values[next].to_owned();
+}
+
+/// Choose the adjacent allowed value for a writable PTP property descriptor.
+/// Returns `None` if the property is read-only or already at the boundary.
+pub(crate) fn step_property_value(prop: &Property, increment: bool) -> Option<Value> {
+    if !prop.writable {
+        return None;
+    }
+    match &prop.form {
+        PropertyForm::Enumeration(options) => {
+            if options.is_empty() {
+                return None;
+            }
+            let idx = options.iter().position(|v| v == &prop.current)?;
+            let next = if increment {
+                idx.checked_add(1)?
+            } else {
+                idx.checked_sub(1)?
+            };
+            options.get(next).cloned()
+        }
+        PropertyForm::Range {
+            minimum,
+            maximum,
+            step,
+        } => {
+            let next = match (&prop.current, minimum, maximum, step) {
+                (Value::U8(c), Value::U8(lo), Value::U8(hi), Value::U8(s)) => {
+                    let v = if increment {
+                        c.saturating_add(*s).min(*hi)
+                    } else {
+                        c.saturating_sub(*s).max(*lo)
+                    };
+                    Value::U8(v)
+                }
+                (Value::I8(c), Value::I8(lo), Value::I8(hi), Value::I8(s)) => {
+                    let v = if increment {
+                        c.saturating_add(*s).min(*hi)
+                    } else {
+                        c.saturating_sub(*s).max(*lo)
+                    };
+                    Value::I8(v)
+                }
+                (Value::U16(c), Value::U16(lo), Value::U16(hi), Value::U16(s)) => {
+                    let v = if increment {
+                        c.saturating_add(*s).min(*hi)
+                    } else {
+                        c.saturating_sub(*s).max(*lo)
+                    };
+                    Value::U16(v)
+                }
+                (Value::I16(c), Value::I16(lo), Value::I16(hi), Value::I16(s)) => {
+                    let v = if increment {
+                        c.saturating_add(*s).min(*hi)
+                    } else {
+                        c.saturating_sub(*s).max(*lo)
+                    };
+                    Value::I16(v)
+                }
+                (Value::U32(c), Value::U32(lo), Value::U32(hi), Value::U32(s)) => {
+                    let v = if increment {
+                        c.saturating_add(*s).min(*hi)
+                    } else {
+                        c.saturating_sub(*s).max(*lo)
+                    };
+                    Value::U32(v)
+                }
+                (Value::I32(c), Value::I32(lo), Value::I32(hi), Value::I32(s)) => {
+                    let v = if increment {
+                        c.saturating_add(*s).min(*hi)
+                    } else {
+                        c.saturating_sub(*s).max(*lo)
+                    };
+                    Value::I32(v)
+                }
+                _ => return None,
+            };
+            (next != prop.current).then_some(next)
+        }
+        PropertyForm::Any => None,
     }
 }
 
@@ -628,5 +772,44 @@ mod tests {
                 ("WB", "Daylight"),
             ]
         );
+    }
+
+    #[test]
+    fn step_property_value_handles_enum_range_and_readonly() {
+        let iso = Property {
+            code: 0x500f,
+            data_type: fujimod_ptp::DataType::U32,
+            writable: true,
+            default: Value::U32(400),
+            current: Value::U32(400),
+            form: PropertyForm::Enumeration(vec![
+                Value::U32(200),
+                Value::U32(400),
+                Value::U32(800),
+            ]),
+        };
+        assert_eq!(step_property_value(&iso, true), Some(Value::U32(800)));
+        assert_eq!(step_property_value(&iso, false), Some(Value::U32(200)));
+
+        let ro = Property {
+            writable: false,
+            ..iso
+        };
+        assert_eq!(step_property_value(&ro, true), None);
+
+        let range = Property {
+            code: 0x5010,
+            data_type: fujimod_ptp::DataType::I16,
+            writable: true,
+            default: Value::I16(0),
+            current: Value::I16(0),
+            form: PropertyForm::Range {
+                minimum: Value::I16(-1000),
+                maximum: Value::I16(1000),
+                step: Value::I16(333),
+            },
+        };
+        assert_eq!(step_property_value(&range, true), Some(Value::I16(333)));
+        assert_eq!(step_property_value(&range, false), Some(Value::I16(-333)));
     }
 }

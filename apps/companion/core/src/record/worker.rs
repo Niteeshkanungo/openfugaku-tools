@@ -1,7 +1,7 @@
 //! Dedicated off-bridge worker for Camera Remote AP and Personal Hotspot live view.
 use super::{
     ControlTracker, DEFAULT_FOCUS_COLUMNS, DEFAULT_FOCUS_ROWS, RecordCommand, RecordInput,
-    RecordPhase, RecordTransport,
+    RecordPhase, RecordTransport, step_property_value,
 };
 use fujimod_fuji_wireless::{
     Client, Error, PTP_PORT, Result, connect,
@@ -392,7 +392,7 @@ where
         while !stopped.load(Ordering::Acquire) && !video_ended.load(Ordering::Acquire) {
             match commands.recv_timeout(Duration::from_millis(100)) {
                 Ok(cmd) => {
-                    let cmd_result = execute_command(shooting, events, grid, cmd);
+                    let cmd_result = execute_command(shooting, events, grid, &mut tracker, cmd);
                     match cmd_result {
                         Ok(status_note) => {
                             if let Ok(changes) =
@@ -480,6 +480,7 @@ fn execute_command<T, S>(
     shooting: &mut Shooting<T>,
     events: &mut fujimod_fuji_wireless::remote::EventStream<S>,
     grid: FocusGrid,
+    tracker: &mut ControlTracker,
     cmd: RecordCommand,
 ) -> std::result::Result<Option<String>, String>
 where
@@ -549,6 +550,17 @@ where
                 pending(),
             ))
             .map_err(|e| format!("Couldn’t adjust exposure compensation. {e}"))?;
+            Ok(None)
+        }
+        RecordCommand::StepProperty { code, increment } => {
+            let prop = block_on(shooting.property(code, COMMAND_TIMEOUT, pending()))
+                .map_err(|e| format!("Couldn’t read camera setting 0x{code:04x}. {e}"))?;
+            tracker.apply_value(code, &prop.current, prop.writable);
+            if let Some(next) = step_property_value(&prop, increment) {
+                let updated = block_on(shooting.set(code, &next, COMMAND_TIMEOUT, pending()))
+                    .map_err(|e| format!("Couldn’t update camera setting 0x{code:04x}. {e}"))?;
+                tracker.apply_value(code, &updated, prop.writable);
+            }
             Ok(None)
         }
         RecordCommand::Focus { column, row } => {
