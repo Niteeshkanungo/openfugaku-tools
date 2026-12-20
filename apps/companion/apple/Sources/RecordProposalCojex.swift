@@ -48,33 +48,31 @@ private struct TwinShutter<Picture: View>: View {
   var body: some View {
     GeometryReader { proxy in
       let wide = proxy.size.width > proxy.size.height
+      let compact = proxy.size.height < (wide ? 375 : 680)
+      let portraitHeight = min(proxy.size.width / max(aspect, 0.1),
+                               max(0, proxy.size.height - (compact ? 310 : 382)))
       VStack(spacing: 0) {
         header
-        if wide {
-          HStack(spacing: 6) {
-            settings(vertical: true).frame(width: 86)
-            finder
-              .overlay(alignment: .bottom) {
-                if selected != nil, let current {
-                  wheel(current).background(ink.opacity(0.92), in: Capsule()).padding(10)
-                }
+        // Keep one MTKView attached to the presenter as the controls move around it.
+        HStack(spacing: 6) {
+          if wide { settings(vertical: true).frame(width: 86) }
+          finder
+            .frame(maxHeight: wide ? .infinity : portraitHeight)
+            .overlay(alignment: .bottom) {
+              if wide, selected != nil, let current {
+                wheel(current).background(ink.opacity(0.92), in: Capsule()).padding(10)
               }
-            releases(vertical: true, compact: proxy.size.height < 375).frame(width: 92)
-          }
-        } else {
-          let compact = proxy.size.height < 680
-          VStack(spacing: 0) {
-            finder
-              .frame(maxHeight: min(proxy.size.width / max(aspect, 0.1),
-                                     max(0, proxy.size.height - (compact ? 310 : 382))))
-            tools
-            Spacer(minLength: 0)
-            settings(vertical: false)
-            if let current { wheel(current).padding(.horizontal, 14) }
-            Spacer(minLength: 0)
-            releases(vertical: false, compact: compact)
-            Spacer(minLength: 0)
-          }
+            }
+          if wide { releases(vertical: true, compact: compact).frame(width: 92) }
+        }
+        if !wide {
+          tools
+          Spacer(minLength: 0)
+          settings(vertical: false)
+          if let current { wheel(current).padding(.horizontal, 14) }
+          Spacer(minLength: 0)
+          releases(vertical: false, compact: compact)
+          Spacer(minLength: 0)
         }
       }
       .frame(width: proxy.size.width, height: proxy.size.height)
@@ -143,13 +141,15 @@ private struct TwinShutter<Picture: View>: View {
       ZStack {
         if live && !screen.canStart && screen.phase != .connecting {
           picture()
-            .keyframeAnimator(initialValue: 1.0, trigger: shutterPress) { view, opacity in
-              view.opacity(opacity)
-            } keyframes: { _ in
-              LinearKeyframe(0.4, duration: 0.055)
-              LinearKeyframe(1.0, duration: 0.13)
-            }
             .overlay {
+              Color.black
+                .keyframeAnimator(initialValue: 0.0, trigger: shutterPress) { view, opacity in
+                  view.opacity(opacity)
+                } keyframes: { _ in
+                  LinearKeyframe(0.6, duration: 0.055)
+                  LinearKeyframe(0.0, duration: 0.13)
+                }
+                .allowsHitTesting(false)
               marks
                 .allowsHitTesting(false)
             }
@@ -166,6 +166,8 @@ private struct TwinShutter<Picture: View>: View {
                 column: cell(point.x / width, screen.focusColumns),
                 row: cell(point.y / height, screen.focusRows)))))
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Viewfinder")
             .accessibilityIdentifier("record.viewfinder")
         } else {
           VStack(spacing: 12) {
