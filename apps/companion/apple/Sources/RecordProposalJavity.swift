@@ -104,6 +104,33 @@ struct JavityRecordView: View {
     return dialAccent
   }
 
+  private func filmSimDisplayName(for value: String) -> String {
+    let upper = value.uppercased()
+    if upper.contains("PROVIA") { return "PROVIA" }
+    if upper.contains("VELVIA") { return "VELVIA" }
+    if upper.contains("ASTIA") { return "ASTIA" }
+    if upper.contains("CLASSIC CHROME") { return "CHROME" }
+    if upper.contains("CLASSIC NEG") { return "CLASSIC NEG" }
+    if upper.contains("ACROS") { return "ACROS" }
+    if upper.contains("ETERNA") { return "ETERNA" }
+    if let slash = value.firstIndex(of: "/") {
+      return String(value[..<slash]).uppercased()
+    }
+    return upper
+  }
+
+  private func flashDisplayName(for value: String) -> (label: String, active: Bool) {
+    let lower = value.lowercased()
+    if lower.contains("suppressed") || lower == "off" || lower.contains("none") {
+      return ("OFF", false)
+    }
+    if lower.contains("auto") { return ("AUTO", true) }
+    if lower.contains("forced") || lower == "on" { return ("ON", true) }
+    if lower.contains("slow") { return ("SLOW", true) }
+    if lower.contains("commander") { return ("CMD", true) }
+    return (value.uppercased(), true)
+  }
+
   private func filmSimShortCode(for value: String) -> String {
     let upper = value.uppercased()
     if upper.contains("CLASSIC CHROME") { return "CC" }
@@ -172,7 +199,6 @@ struct JavityRecordView: View {
       }
       .frame(width: proxy.size.width, height: proxy.size.height)
     }
-    .ignoresSafeArea()
     .statusBarHidden(true)
     .preferredColorScheme(.dark)
     .onAppear {
@@ -239,7 +265,7 @@ struct JavityRecordView: View {
     return VStack(spacing: 0) {
       topBar(portrait: true)
         .padding(.horizontal, 14)
-        .padding(.top, max(safe.top, 8))
+        .padding(.top, 2)
         .padding(.bottom, 6)
 
       if clean {
@@ -249,7 +275,7 @@ struct JavityRecordView: View {
         Spacer(minLength: 0)
         portraitTriggerDeck
           .padding(.horizontal, 26)
-          .padding(.bottom, max(safe.bottom, 16))
+          .padding(.bottom, 12)
       } else {
         viewfinder(width: picW, height: picH)
           .frame(width: picW, height: picH)
@@ -300,34 +326,35 @@ struct JavityRecordView: View {
 
         portraitTriggerDeck
           .padding(.horizontal, 26)
-          .padding(.bottom, max(safe.bottom, 14))
+          .padding(.bottom, 8)
       }
     }
     .frame(width: size.width, height: size.height)
   }
 
-  // MARK: - Landscape Layout (Full-Height Optical Monitor + Clean Bezel Wings)
+  // MARK: - Landscape Layout (Full-Height Optical Monitor + Dynamic Island Safe Bezel Wings)
 
   private func landscapeLayout(size: CGSize, safe: EdgeInsets) -> some View {
-    let fitH = size.height
-    let fitW = min(size.width, round(fitH * 3.0 / 2.0))
-    let leadPad = max(safe.leading, 14)
-    let trailPad = max(safe.trailing, 14)
+    let fullH = size.height + safe.top + safe.bottom
+    let fullW = size.width + safe.leading + safe.trailing
+    let fitH = fullH
+    let fitW = min(fullW, round(fitH * 3.0 / 2.0))
 
     return ZStack {
       viewfinder(width: fitW, height: fitH)
         .frame(width: fitW, height: fitH)
+        .ignoresSafeArea()
 
       if !clean {
-        // Top bar (center 148pt stays 100% clear for the `javity ⌄` switcher).
+        // Top bar (aligned with `javity ⌄` switcher and safely inside Dynamic Island insets).
         VStack {
           topBar(portrait: false)
-            .padding(.horizontal, max(safe.leading, 14))
-            .padding(.top, max(safe.top, 8))
+            .padding(.horizontal, 8)
+            .padding(.top, 10)
           Spacer()
         }
 
-        // Left bezel wing
+        // Left bezel wing (automatically inset from Dynamic Island by GeometryReader safe area)
         HStack {
           VStack(alignment: .leading, spacing: 8) {
             Spacer()
@@ -335,11 +362,11 @@ struct JavityRecordView: View {
               #if os(iOS)
               if frameBuffer.policy.waveform {
                 waveformCard(height: 62)
-                  .frame(width: 124)
+                  .frame(width: 118)
               }
               if frameBuffer.policy.histogram {
                 histogramCard(height: 62)
-                  .frame(width: 124)
+                  .frame(width: 118)
               }
               HStack(spacing: 4) {
                 assistChip("FC", active: frameBuffer.policy.image.falseColor) {
@@ -363,7 +390,7 @@ struct JavityRecordView: View {
                   showTrafficLights: false,
                   axis: frameBuffer.scopeBundle.levelAxis
                 )
-                .frame(width: 112, height: 50)
+                .frame(width: 108, height: 48)
                 .padding(5)
                 .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
                 .overlay(
@@ -378,8 +405,8 @@ struct JavityRecordView: View {
               }
             }
           }
-          .padding(.leading, leadPad)
-          .padding(.bottom, max(safe.bottom, 12))
+          .padding(.leading, 6)
+          .padding(.bottom, 6)
           Spacer()
         }
 
@@ -407,17 +434,17 @@ struct JavityRecordView: View {
               .frame(maxWidth: 420)
           }
         }
-        .padding(.bottom, max(safe.bottom, 10))
+        .padding(.bottom, 4)
 
         // Right ergonomic thumb bezel: Vertical STILL/MOVIE + Soft-Release Shutter / Record Lamp + Peer Trigger
         HStack {
           Spacer()
           VStack(spacing: 14) {
             landscapeModeStack
-            primaryTriggerButton(diameter: 68)
+            primaryTriggerButton(diameter: 66)
             peerQuickActionButton
           }
-          .padding(.trailing, trailPad)
+          .padding(.trailing, 6)
         }
       } else {
         HStack {
@@ -426,7 +453,7 @@ struct JavityRecordView: View {
             dispPill
             primaryTriggerButton(diameter: 64)
           }
-          .padding(.trailing, trailPad)
+          .padding(.trailing, 6)
         }
       }
     }
@@ -606,7 +633,7 @@ struct JavityRecordView: View {
             .padding(.horizontal, 5)
             .padding(.vertical, 2)
             .background(swatch, in: RoundedRectangle(cornerRadius: 4))
-          Text(live.value.uppercased())
+          Text(filmSimDisplayName(for: live.value))
             .font(MonitorTheme.font(compact ? 9.5 : 10, weight: .semibold))
             .tracking(0.6)
             .foregroundStyle(.white)
@@ -654,7 +681,7 @@ struct JavityRecordView: View {
       }
 
       if let liveFlash = flashControl {
-        let active = liveFlash.value.uppercased() != "OFF"
+        let flash = flashDisplayName(for: liveFlash.value)
         Button {
           withAnimation(.easeOut(duration: 0.16)) {
             selectedControlCode = liveFlash.code
@@ -663,12 +690,13 @@ struct JavityRecordView: View {
           }
         } label: {
           HStack(spacing: 4) {
-            Image(systemName: active ? "bolt.fill" : "bolt.slash")
+            Image(systemName: flash.active ? "bolt.fill" : "bolt.slash")
               .font(.system(size: 11, weight: .semibold))
-            Text(liveFlash.value)
+            Text(flash.label)
               .font(MonitorTheme.font(9.5, weight: .semibold))
+              .lineLimit(1)
           }
-          .foregroundStyle(active ? dialAccent : .white.opacity(0.75))
+          .foregroundStyle(flash.active ? dialAccent : .white.opacity(0.75))
           .padding(.horizontal, 9)
           .padding(.vertical, 5)
           .background(.ultraThinMaterial, in: Capsule())
@@ -725,7 +753,8 @@ struct JavityRecordView: View {
       }
 
       if let liveFlash = flashControl {
-        qTile(title: "FLASH", value: liveFlash.value, active: liveFlash.value.uppercased() != "OFF") {
+        let flash = flashDisplayName(for: liveFlash.value)
+        qTile(title: "FLASH", value: flash.label, active: flash.active) {
           withAnimation(.easeOut(duration: 0.16)) {
             selectedControlCode = liveFlash.code
             landscapeDialOpen = true
