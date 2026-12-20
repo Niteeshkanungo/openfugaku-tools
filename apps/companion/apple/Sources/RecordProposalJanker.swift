@@ -46,7 +46,7 @@ struct JankerRecordView: View {
   var body: some View {
     GeometryReader { proxy in
       if proxy.size.width > proxy.size.height {
-        landscape(proxy.size)
+        landscape(proxy.size, safe: proxy.safeAreaInsets)
       } else {
         portrait(proxy.size)
       }
@@ -63,7 +63,7 @@ struct JankerRecordView: View {
   // MARK: - Layouts
 
   private func portrait(_ size: CGSize) -> some View {
-    let pictureWidth = size.width - 12
+    let pictureWidth = size.width
     let pictureHeight = pictureWidth / max(frameBuffer.sourceAspect, 0.1)
     return VStack(spacing: 0) {
       topBar
@@ -92,45 +92,61 @@ struct JankerRecordView: View {
     .frame(width: size.width, height: size.height)
   }
 
-  private func landscape(_ size: CGSize) -> some View {
-    let leftRail: CGFloat = 96
-    let rightRail: CGFloat = 150
-    let available = CGSize(width: size.width - leftRail - rightRail, height: size.height - 8)
+  /// The picture fills the whole screen height, edge to edge; the rails sit in the
+  /// space beside it and over its edges where the screen is too narrow.
+  private func landscape(_ size: CGSize, safe: EdgeInsets) -> some View {
+    let screenSize = CGSize(
+      width: size.width + safe.leading + safe.trailing, height: size.height + safe.top + safe.bottom)
     let aspect = max(frameBuffer.sourceAspect, 0.1)
     let pictureSize =
-      available.width / aspect <= available.height
-      ? CGSize(width: available.width, height: available.width / aspect)
-      : CGSize(width: available.height * aspect, height: available.height)
-    return HStack(spacing: 0) {
-      VStack(alignment: .leading, spacing: 0) {
-        linkStatus
-          .frame(height: 30)
-        Spacer(minLength: 6)
-        valueStrip(axis: .vertical)
-        Spacer(minLength: 6)
-        if mode == .video { timecode } else { Color.clear.frame(height: 24) }
-      }
-      .padding(.vertical, 8)
-      .frame(width: leftRail)
-
+      screenSize.width / aspect <= screenSize.height
+      ? CGSize(width: screenSize.width, height: screenSize.width / aspect)
+      : CGSize(width: screenSize.height * aspect, height: screenSize.height)
+    let scrim = { (edge: UnitPoint, toward: UnitPoint) in
+      LinearGradient(colors: [.black.opacity(0.65), .black.opacity(0)], startPoint: edge, endPoint: toward)
+    }
+    return ZStack {
       ZStack(alignment: .bottom) {
         picture(pictureSize, compactScopes: true)
         tray
           .padding(.horizontal, 10)
           .padding(.vertical, 8)
-          .frame(width: selectedControl == nil ? nil : min(pictureSize.width - 24, 420))
+          .frame(width: selectedControl == nil ? nil : min(pictureSize.width - 180, 420))
           .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-          .padding(.bottom, 10)
+          .padding(.bottom, 8 + safe.bottom)
       }
-      .frame(width: available.width, height: size.height)
+      .frame(width: pictureSize.width, height: pictureSize.height)
+      .position(x: screenSize.width / 2 - safe.leading, y: screenSize.height / 2 - safe.top)
 
-      HStack(spacing: 4) {
-        modeSwitch(axis: .vertical)
-          .frame(width: 58, alignment: .trailing)
-        bottomRow(axis: .vertical)
-          .frame(width: 84)
+      HStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
+          linkStatus
+            .frame(height: 30)
+          Spacer(minLength: 6)
+          valueStrip(axis: .vertical)
+          Spacer(minLength: 6)
+          if mode == .video { timecode } else { Color.clear.frame(height: 24) }
+        }
+        .padding(.vertical, 8)
+        .frame(width: 80)
+        .background(scrim(.leading, .trailing).padding(.leading, -safe.leading).ignoresSafeArea())
+
+        Spacer(minLength: 0)
+
+        VStack(spacing: 0) {
+          reviewButton
+          Spacer(minLength: 8)
+          modeSwitch(axis: .vertical)
+          shutter
+            .padding(.vertical, 12)
+          Spacer(minLength: 8)
+          focusReset
+        }
+        .padding(.vertical, 14)
+        .frame(width: 84)
+        .background(scrim(.trailing, .leading).padding(.trailing, -safe.trailing).ignoresSafeArea())
       }
-      .frame(width: rightRail)
+      .frame(width: size.width, height: size.height)
     }
     .frame(width: size.width, height: size.height)
   }
@@ -211,7 +227,9 @@ struct JankerRecordView: View {
         .frame(width: 6, height: 6)
       Text(screen.isRecording ? formatTimecode(screen.recordingSeconds) : "STBY")
         .font(.system(size: 13, weight: .semibold).monospacedDigit())
+        .fixedSize()
     }
+    .fixedSize()
     .foregroundStyle(.white)
     .padding(.horizontal, 9)
     .frame(height: 24)
@@ -222,7 +240,7 @@ struct JankerRecordView: View {
   // MARK: - Picture
 
   private func picture(_ size: CGSize, compactScopes: Bool) -> some View {
-    let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+    let shape = Rectangle()
     return ZStack(alignment: .topLeading) {
       Color(white: 0.06)
       if live || frameBuffer.hasFrame {
@@ -246,11 +264,11 @@ struct JankerRecordView: View {
     }
     .frame(width: size.width, height: size.height)
     .clipShape(shape)
-    .background(
+    .overlay(
       shape
-        .inset(by: -4)
-        .stroke(Self.tally, lineWidth: 2.5)
+        .strokeBorder(Self.tally, lineWidth: 3)
         .opacity(screen.isRecording ? 1 : 0)
+        .allowsHitTesting(false)
     )
     .contentShape(shape)
     .gesture(
@@ -548,7 +566,7 @@ struct JankerRecordView: View {
   // MARK: - Mode switch and shutter
 
   private func modeSwitch(axis: Axis) -> some View {
-    let layout = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 26)) : AnyLayout(VStackLayout(spacing: 22))
+    let layout = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 26)) : AnyLayout(VStackLayout(spacing: 12))
     return layout {
       modeLabel("PHOTO", .photo)
       modeLabel("VIDEO", .video)
