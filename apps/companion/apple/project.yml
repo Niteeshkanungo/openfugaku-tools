@@ -56,6 +56,7 @@ targetTemplates:
             for id in 15 16 29 49 74 84 85 110 121 164 166 177; do
               cp "$SRCROOT/../../web/public/features/playback/img/$id.webp" "$folder/"
             done
+            cp "$SRCROOT/../../web/src/engine/assets/default-scene.png" "$folder/default-scene.png"
           fi
       - name: Build Crux core
         script: /bin/sh "$SRCROOT/build-core.sh"

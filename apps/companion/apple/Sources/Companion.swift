@@ -92,9 +92,8 @@ struct Root: View {
         }
       }
     case .record:
-      NavigationStack {
-        RecordView(frameBuffer: session.liveFrame)
-      }
+      RecordView(frameBuffer: session.liveFrame)
+        .toolbar(.hidden, for: .tabBar)
     case .review:
       NavigationStack {
         if let camera = session.view.preview {

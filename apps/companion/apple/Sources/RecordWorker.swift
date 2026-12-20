@@ -6,6 +6,7 @@ import ImageIO
 import CoreImage
 import CoreVideo
 import Metal
+import MetalKit
 import OpenCineApple
 import OpenCineMedia
 #endif
@@ -16,21 +17,17 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
   private let lock = NSLock()
   private let decoder = JPEGPixelBufferDecoder(logSubsystem: "com.fujimod.companion")
   private let assistEngine = MonitorAssistEngine()
-  private let ciContext: CIContext = {
-    let options: [CIContextOption: Any] = [
-      .cacheIntermediates: false,
-      .workingColorSpace: NSNull(),
-      .outputColorSpace: NSNull(),
-    ]
-    if let device = MTLCreateSystemDefaultDevice() {
-      return CIContext(mtlDevice: device, options: options)
-    }
-    return CIContext(options: options)
-  }()
 
+  let device: MTLDevice?
+  let baker: MonitorFrameBaker?
+  let presenter: MonitorMetalPicturePresenter?
+
+  private weak var metalView: MTKView?
+  private var drawableSize: CGSize = .zero
   private var pendingJPEG: Data?
   private var decoding = false
   private var latestBuffer: CVPixelBuffer?
+  private var latestImage: CIImage?
   private var currentPolicy: MonitorAssistPolicy = {
     var policy = MonitorAssistPolicy()
     policy.waveform = true
@@ -40,15 +37,72 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
   }()
 
   init() {
+    let mtlDevice = MTLCreateSystemDefaultDevice()
+    self.device = mtlDevice
+    if let mtlDevice {
+      let frameBaker = MonitorFrameBaker(
+        device: mtlDevice,
+        workingSpace: .unmanagedEncodedCodes,
+        scheduling: .overlapGPUWork,
+        unavailableTarget: .retainLatest
+      )
+      self.baker = frameBaker
+      self.presenter = MonitorMetalPicturePresenter(
+        device: mtlDevice,
+        baker: frameBaker,
+        logSubsystem: "com.fujimod.companion"
+      )
+    } else {
+      self.baker = nil
+      self.presenter = nil
+    }
     var warm = MonitorAssistPolicy()
     warm.image.falseColor = true
     assistEngine.updatePolicy(effects: warm, transfer: .rec709)
     assistEngine.updatePolicy(effects: currentPolicy, transfer: .rec709)
+
+    presenter?.onDrawableSizeChanged = { [weak self] size in
+      self?.updateDrawableSize(size)
+    }
+  }
+
+  @MainActor func attach(_ view: MTKView) {
+    lock.lock()
+    metalView = view
+    let size = view.drawableSize
+    if size.width > 0, size.height > 0 {
+      drawableSize = size
+    }
+    let image = latestImage
+    lock.unlock()
+
+    if let presenter {
+      view.device = presenter.device
+      presenter.attach(view)
+      presenter.configureDisplay(view)
+      if size.width > 0, size.height > 0 {
+        presenter.noteDrawableSize(size)
+      }
+    }
+    if let image, size.width > 0, size.height > 0 {
+      bakeAndPresent(image: image, drawableSize: size)
+    }
+  }
+
+  func updateDrawableSize(_ size: CGSize) {
+    guard size.width > 0, size.height > 0 else { return }
+    lock.lock()
+    drawableSize = size
+    let image = latestImage
+    lock.unlock()
+    if let image {
+      bakeAndPresent(image: image, drawableSize: size)
+    }
   }
 
   func updatePolicy(
     _ policy: MonitorAssistPolicy,
-    deliver: @escaping @Sendable (CGImage?, ScopeAssistBundle?) -> Void
+    deliver: @escaping @Sendable (CGFloat?, ScopeAssistBundle?) -> Void
   ) {
     lock.lock()
     currentPolicy = policy
@@ -56,7 +110,7 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
     lock.unlock()
     assistEngine.updatePolicy(effects: policy, transfer: .rec709)
     if let buffer {
-      process(buffer, policy: policy, deliver: deliver)
+      process(buffer, policy: policy, remainingWarmRetries: policy.image.falseColor ? 4 : 0, deliver: deliver)
       if policy.image.falseColor {
         decodeQueue.asyncAfter(deadline: .now() + .milliseconds(600)) { [weak self] in
           guard let self else { return }
@@ -65,7 +119,7 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
           let latest = self.latestBuffer
           self.lock.unlock()
           if current.image.falseColor, let latest {
-            self.process(latest, policy: current, deliver: deliver)
+            self.process(latest, policy: current, remainingWarmRetries: 0, deliver: deliver)
           }
         }
       }
@@ -74,7 +128,7 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
 
   func submitJPEG(
     _ jpeg: Data,
-    deliver: @escaping @Sendable (CGImage?, ScopeAssistBundle?) -> Void
+    deliver: @escaping @Sendable (CGFloat?, ScopeAssistBundle?) -> Void
   ) {
     lock.lock()
     pendingJPEG = jpeg
@@ -89,23 +143,25 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
 
   func submitPixelBuffer(
     _ buffer: CVPixelBuffer,
-    deliver: @escaping @Sendable (CGImage?, ScopeAssistBundle?) -> Void
+    deliver: @escaping @Sendable (CGFloat?, ScopeAssistBundle?) -> Void
   ) {
     lock.lock()
     latestBuffer = buffer
     let policy = currentPolicy
     lock.unlock()
-    process(buffer, policy: policy, deliver: deliver)
+    process(buffer, policy: policy, remainingWarmRetries: policy.image.falseColor ? 4 : 0, deliver: deliver)
   }
 
   func clear() {
     lock.lock()
     pendingJPEG = nil
     latestBuffer = nil
+    latestImage = nil
     lock.unlock()
+    baker?.reset()
   }
 
-  private func drain(deliver: @escaping @Sendable (CGImage?, ScopeAssistBundle?) -> Void) {
+  private func drain(deliver: @escaping @Sendable (CGFloat?, ScopeAssistBundle?) -> Void) {
     while true {
       lock.lock()
       let next = pendingJPEG
@@ -123,11 +179,15 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
         lock.lock()
         latestBuffer = buffer
         lock.unlock()
-        process(buffer, policy: policy, deliver: deliver)
+        process(buffer, policy: policy, remainingWarmRetries: 0, deliver: deliver)
       } else if let source = CGImageSourceCreateWithData(data as CFData, nil),
-                let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil)
+                let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
+                let buffer = Self.makePixelBuffer(from: cgImage)
       {
-        deliver(cgImage, nil)
+        lock.lock()
+        latestBuffer = buffer
+        lock.unlock()
+        process(buffer, policy: policy, remainingWarmRetries: 0, deliver: deliver)
       }
     }
   }
@@ -135,18 +195,18 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
   private func process(
     _ buffer: CVPixelBuffer,
     policy: MonitorAssistPolicy,
-    remainingWarmRetries: Int = 0,
-    deliver: @escaping @Sendable (CGImage?, ScopeAssistBundle?) -> Void
+    remainingWarmRetries: Int,
+    deliver: @escaping @Sendable (CGFloat?, ScopeAssistBundle?) -> Void
   ) {
-    let context = ciContext
     assistEngine.updatePolicy(effects: policy, transfer: .rec709)
     assistEngine.submit(buffer, effects: nil, transfer: nil) { [weak self] result in
+      guard let self else { return }
       guard result.shouldPresent else {
         deliver(nil, result.bundle)
         return
       }
       if policy.image.falseColor && result.overlayOnly && result.output.extent.isEmpty && remainingWarmRetries > 0 {
-        self?.decodeQueue.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self] in
+        self.decodeQueue.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self] in
           guard let self else { return }
           self.lock.lock()
           let current = self.currentPolicy
@@ -158,7 +218,9 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
         }
         return
       }
+
       let base = CIImage(cvPixelBuffer: result.source, options: [.colorSpace: NSNull()])
+      let aspect: CGFloat? = base.extent.height > 0 ? base.extent.width / base.extent.height : nil
       let imageToRender: CIImage
       if result.needsGPU && !result.output.extent.isEmpty {
         if result.overlayOnly {
@@ -177,9 +239,35 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
       } else {
         imageToRender = base
       }
-      let extent = imageToRender.extent
-      let rendered = extent.isEmpty ? nil : context.createCGImage(imageToRender, from: extent, format: .BGRA8, colorSpace: CGColorSpaceCreateDeviceRGB())
-      deliver(rendered, result.bundle)
+
+      self.lock.lock()
+      self.latestImage = imageToRender
+      let targetSize = self.drawableSize
+      self.lock.unlock()
+
+      if targetSize.width > 0, targetSize.height > 0 {
+        self.bakeAndPresent(image: imageToRender, drawableSize: targetSize)
+      }
+      deliver(aspect, result.bundle)
+    }
+  }
+
+  private func bakeAndPresent(image: CIImage, drawableSize: CGSize) {
+    guard let baker, drawableSize.width > 0, drawableSize.height > 0 else { return }
+    baker.scheduleBake(
+      image: image,
+      drawableSize: drawableSize,
+      pixelFormat: MonitorPresentationOptions.bakePixelFormat,
+      unmanaged: true,
+      overlay: false
+    ) { [weak self] in
+      DispatchQueue.main.async {
+        guard let self else { return }
+        self.lock.lock()
+        let view = self.metalView
+        self.lock.unlock()
+        view?.setNeedsDisplay()
+      }
     }
   }
 
@@ -219,9 +307,11 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
   }
 }
 
-/// Coalesces live MJPEG frames through OpenCineApple's VideoToolbox decoder + Metal assist/scope engine.
+/// Coalesces live MJPEG frames through OpenCineApple's VideoToolbox decoder,
+/// Metal assist/scope engine, and MonitorMetalPicturePresenter.
 @MainActor final class LiveFrameBuffer: ObservableObject {
-  @Published private(set) var image: CGImage?
+  @Published private(set) var hasFrame = false
+  @Published private(set) var sourceAspect: CGFloat = 3.0 / 2.0
   @Published private(set) var scopeBundle = ScopeAssistBundle.empty
   @Published private(set) var scopeRevision: UInt64 = 0
   @Published var policy: MonitorAssistPolicy = {
@@ -233,9 +323,9 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
   }() {
     didSet {
       guard oldValue != policy else { return }
-      pipeline.updatePolicy(policy) { [weak self] cgImage, bundle in
+      pipeline.updatePolicy(policy) { [weak self] aspect, bundle in
         Task { @MainActor [weak self] in
-          self?.apply(image: cgImage, bundle: bundle)
+          self?.apply(aspect: aspect, bundle: bundle)
         }
       }
     }
@@ -244,26 +334,34 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
   private let pipeline = OpenCineFramePipeline()
   private var loadedStudioSample = false
 
+  func attachMetalView(_ view: MTKView) {
+    pipeline.attach(view)
+  }
+
   nonisolated func submit(_ jpeg: Data) {
-    pipeline.submitJPEG(jpeg) { [weak self] cgImage, bundle in
+    pipeline.submitJPEG(jpeg) { [weak self] aspect, bundle in
       Task { @MainActor [weak self] in
-        self?.apply(image: cgImage, bundle: bundle)
+        self?.apply(aspect: aspect, bundle: bundle)
       }
     }
   }
 
   func loadStudioSampleIfNeeded() {
-    guard image == nil, !loadedStudioSample else { return }
+    guard !hasFrame, !loadedStudioSample else { return }
     loadedStudioSample = true
-    guard let url = Bundle.main.url(forResource: "15", withExtension: "webp", subdirectory: "Studio")
-            ?? Bundle.main.url(forResource: "16", withExtension: "webp", subdirectory: "Studio"),
+    let customPath = Self.studioSampleArgument()
+    let url: URL? =
+      customPath.map { URL(fileURLWithPath: $0) }
+      ?? Bundle.main.url(forResource: "default-scene", withExtension: "png", subdirectory: "Studio")
+      ?? Bundle.main.url(forResource: "15", withExtension: "webp", subdirectory: "Studio")
+    guard let url,
           let source = CGImageSourceCreateWithURL(url as CFURL, nil),
           let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
           let buffer = OpenCineFramePipeline.makePixelBuffer(from: cgImage)
     else { return }
-    pipeline.submitPixelBuffer(buffer) { [weak self] rendered, bundle in
+    pipeline.submitPixelBuffer(buffer) { [weak self] aspect, bundle in
       Task { @MainActor [weak self] in
-        self?.apply(image: rendered ?? cgImage, bundle: bundle)
+        self?.apply(aspect: aspect ?? (CGFloat(cgImage.width) / max(CGFloat(cgImage.height), 1)), bundle: bundle)
       }
     }
   }
@@ -271,19 +369,28 @@ private final class OpenCineFramePipeline: @unchecked Sendable {
   func clear() {
     loadedStudioSample = false
     pipeline.clear()
-    image = nil
+    hasFrame = false
     scopeBundle = .empty
     scopeRevision = 0
   }
 
-  private func apply(image cgImage: CGImage?, bundle: ScopeAssistBundle?) {
-    if let cgImage {
-      self.image = cgImage
+  private func apply(aspect: CGFloat?, bundle: ScopeAssistBundle?) {
+    if let aspect, aspect.isFinite, aspect > 0 {
+      self.sourceAspect = aspect
+      self.hasFrame = true
     }
     if let bundle {
       self.scopeBundle = bundle
       self.scopeRevision &+= 1
     }
+  }
+
+  private static func studioSampleArgument() -> String? {
+    let args = ProcessInfo.processInfo.arguments
+    guard let index = args.firstIndex(of: "-StudioSample"), args.indices.contains(index + 1) else {
+      return nil
+    }
+    return args[index + 1]
   }
 }
 #else
