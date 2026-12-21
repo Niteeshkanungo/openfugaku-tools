@@ -167,12 +167,20 @@ test('each firmware uses the release named for its body even when asset names re
     bytes: 12,
     firmware: 'xe2s-111',
   };
+  const x70Boot = {
+    ...x70Card,
+    path: 'ROOT.BIN',
+    asset: 'ROOT.BIN',
+    processor: 'EXR Processor II',
+    card: 'install',
+  };
+  const xe2sBoot = { ...x70Boot, firmware: 'xe2s-111', sha256: 'f'.repeat(64) };
   const v2 = {
     ...f.index,
     release: 'v2',
     patches: { [x70Sha]: 'shared.fmpatch' },
     firmwares: [await firmware('x70-110', '1.10', x70Sha, x70Patch)],
-    sd_card_files: [commonCard, x70Card],
+    sd_card_files: [commonCard, x70Card, x70Boot],
   };
   const v1 = {
     ...f.index,
@@ -182,7 +190,13 @@ test('each firmware uses the release named for its body even when asset names re
       await firmware('x70-110', '1.00', x70Sha, x70Patch),
       await firmware('xe2s-111', '1.11', xe2sSha, xe2sPatch),
     ],
-    sd_card_files: [{ ...commonCard, asset: 'OLD-COMMON.BIN' }, x70Card, xe2sCard],
+    sd_card_files: [
+      { ...commonCard, asset: 'OLD-COMMON.BIN' },
+      x70Card,
+      { ...x70Boot, sha256: 'a'.repeat(64) },
+      xe2sCard,
+      xe2sBoot,
+    ],
   };
   f.files.set('/releases/v2/patches.json', Response.json(v2));
   f.files.set('/releases/v1/patches.json', Response.json(v1));
@@ -224,7 +238,7 @@ test('each firmware uses the release named for its body even when asset names re
     [x70Sha]: 'shared.fmpatch',
     [xe2sSha]: 'shared.fmpatch',
   });
-  expect(release.sd_card_files).toEqual([commonCard, x70Card, xe2sCard]);
+  expect(release.sd_card_files).toEqual([commonCard, x70Card, x70Boot, xe2sCard, xe2sBoot]);
   expect(release.releaseBases).toEqual({
     v2: 'https://fujimod.com/releases/v2/',
     v1: 'https://fujimod.com/releases/v1/',
@@ -247,7 +261,9 @@ test('each firmware uses the release named for its body even when asset names re
   ).toEqual([
     'https://fujimod.com/releases/v2/STAGE2.BIN',
     'https://fujimod.com/releases/v2/BODY.BIN',
+    'https://fujimod.com/releases/v2/ROOT.BIN',
     'https://fujimod.com/releases/v1/BODY.BIN',
+    'https://fujimod.com/releases/v1/ROOT.BIN',
   ]);
   expect(releaseAssetUrl(release, release.notes!.name).href).toBe(
     'https://fujimod.com/releases/v2/notes.md',
@@ -286,6 +302,29 @@ test('rejects old schemas, unsafe notes filenames and malformed download switche
       validateIndex({ ...index, firmwares: [{ ...index.firmwares[0], downloads }] }),
     ).toThrow();
 });
+test('the release index accepts the XP5 firmware-specific root loader and refuses other long paths', async () => {
+  const { index } = await fixture();
+  const loader = {
+    path: 'MARBLE_INIT.BIN',
+    asset: 'xh2s-730-MARBLE_INIT.BIN',
+    sha256: 'a'.repeat(64),
+    bytes: 3,
+    processor: 'X-Processor 5',
+    firmware: index.firmwares[0].id,
+    card: 'install',
+  };
+  expect(validateIndex({ ...index, sd_card_files: [loader] }).sd_card_files).toEqual([loader]);
+  for (const invalid of [
+    { ...loader, firmware: undefined, card: undefined },
+    { ...loader, processor: 'EXR Processor II' },
+    { ...loader, card: undefined },
+    { ...loader, path: 'MARBLE_OTHER.BIN' },
+    { ...loader, path: 'FUJIMOD/MARBLE_INIT.BIN' },
+    { ...loader, path: '../MARBLE_INIT.BIN' },
+  ])
+    expect(() => validateIndex({ ...index, sd_card_files: [invalid] })).toThrow();
+});
+
 test('edited Markdown is fetched as text without a checksum or byte count', async () => {
   const { files, fetcher } = await fixture();
   files.set('/releases/v2/notes.md', new Response('Updated notes, with a different length.'));

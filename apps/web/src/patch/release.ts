@@ -99,16 +99,14 @@ export async function loadRelease(
       patches[firmware.sha256] = name;
     }
   }
-  const commonCards = (files.sd_card_files ?? []).filter(
-    (file) => file.processor !== undefined || file.firmware === undefined,
-  );
+  const commonCards = (files.sd_card_files ?? []).filter((file) => file.firmware === undefined);
   const firmwareCards: NonNullable<PatchIndex['sd_card_files']> = [];
   for (const firmware of firmwares) {
     const tag = firmwareTags[firmware.id];
     const filesForTag = tag === info.tag ? files : tagFiles.get(tag);
     if (!filesForTag?.sd_card_files) continue;
     for (const file of filesForTag.sd_card_files) {
-      if (file.processor !== undefined || file.firmware === undefined) continue;
+      if (file.firmware === undefined) continue;
       if (sdBootV2Firmware(file.firmware) !== sdBootV2Firmware(firmware.id)) continue;
       firmwareCards.push(file);
     }

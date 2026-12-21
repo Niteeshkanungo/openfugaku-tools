@@ -66,6 +66,29 @@ test('the checklist lists cameras whose processor has complete SD boot files, mo
   expect(releaseCameras([release('x70-110', 3, digest('a'))], catalog, [])).toEqual([]);
 });
 
+test('a firmware-specific required boot file cannot make another firmware available', () => {
+  const catalog = [
+    { sha256: digest('a'), processor: 'EXR Processor II' },
+    { sha256: digest('b'), processor: 'EXR Processor II' },
+  ] as Firmware[];
+  const card = [
+    file('FFSYS.BIN', digest('1'), 'EXR Processor II'),
+    file('FM_EXR2.BIN', digest('2'), 'EXR Processor II'),
+    {
+      ...file('FFBOOT.BIN', digest('3'), 'EXR Processor II'),
+      firmware: 'x70-110',
+      card: 'install',
+    },
+  ];
+  expect(
+    releaseCameras(
+      [release('x70-110', 1, digest('a')), release('xe2-411', 1, digest('b'))],
+      catalog,
+      card,
+    ).map((entry) => entry.id),
+  ).toEqual(['X70-110']);
+});
+
 test('store names and release manifests follow the camera update layer', () => {
   expect(storeName('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')).toBe(
     'E3B0C442.98F',
@@ -236,6 +259,63 @@ test('a firmware’s own SD card files never join other cameras’ cards', () =>
   expect(plan.problems).toEqual([]);
   expect(plan.files.map((entry) => entry.path)).not.toContain('FUJIMOD/SETTINGS.JSN');
   expect(plan.files.map((entry) => entry.path)).toContain('FUJIMOD/NOTES.TXT');
+});
+
+test('processor boot files scoped to an install card are selected for that firmware alone', () => {
+  const shared = ['FFBOOT.BIN', 'FFSYS.BIN', 'FM_EXR2.BIN'].map((path, index) =>
+    file(path, digest(String(index + 1)), 'EXR Processor II'),
+  );
+  const card = [
+    ...shared,
+    { ...file('BODY.BIN', digest('4'), 'EXR Processor II'), firmware: 'x70-110', card: 'install' },
+    { ...file('BODY.BIN', digest('5'), 'EXR Processor II'), firmware: 'xe2-411', card: 'install' },
+    { ...file('RESCUE.BIN', digest('6'), 'EXR Processor II'), firmware: 'x70-110', card: 'rescue' },
+  ];
+  const x70 = camera('X70-110'),
+    xe2 = camera('XE2-411');
+  const releases = new Map(
+    [x70, xe2].map(({ id }) => [id, { firmware: id, version: '1', fs: {} }]),
+  );
+  const plan = sdBootV2Plan({
+    cameras: [x70],
+    card,
+    releases,
+    excluded: new Set(),
+    firmwareTags: { 'x70-110': 'v1' },
+  });
+  expect(plan.problems).toEqual([]);
+  expect(plan.files.filter((entry) => entry.path === 'BODY.BIN')).toMatchObject([
+    { sha256: digest('4'), releaseTag: 'v1' },
+  ]);
+  expect(plan.files.some((entry) => entry.path === 'RESCUE.BIN')).toBe(false);
+  expect([...conflicting([x70, xe2], [x70], card)]).toEqual(['XE2-411']);
+  expect(
+    sdBootV2Plan({ cameras: [x70, xe2], card, releases, excluded: new Set() }).problems,
+  ).not.toEqual([]);
+});
+
+test('a firmware-scoped card file conflicts with a common file at the same path', () => {
+  const card = [
+    ...['FFBOOT.BIN', 'FFSYS.BIN', 'FM_EXR2.BIN'].map((path, index) =>
+      file(path, digest(String(index + 1)), 'EXR Processor II'),
+    ),
+    {
+      ...file('FUJIMOD/BODY.BIN', digest('4'), 'EXR Processor II'),
+      firmware: 'x70-110',
+      card: 'install',
+    },
+    file('FUJIMOD/BODY.BIN', digest('5')),
+  ];
+  const plan = sdBootV2Plan({
+    cameras: [camera('X70-110')],
+    card,
+    releases: new Map([['X70-110', { firmware: 'X70-110', version: '1', fs: {} }]]),
+    excluded: new Set(),
+  });
+  expect(plan.problems).toContain(
+    'The selected files require different contents for FUJIMOD/BODY.BIN.',
+  );
+  expect(plan.files.filter((entry) => entry.path === 'FUJIMOD/BODY.BIN')).toHaveLength(1);
 });
 
 test('home and release downloads start with every compatible camera, including later processors', () => {

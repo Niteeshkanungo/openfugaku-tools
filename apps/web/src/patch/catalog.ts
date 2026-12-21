@@ -32,7 +32,7 @@ export interface PatchFirmware {
 }
 /** A file the release offers for the SD card, published as a release asset. */
 export interface SdCardFile {
-  /** Path on the card, in upper-case 8.3 names: `FUJIMOD/RECIPES/AGFAOPT.JSN`. */
+  /** Path on the card, normally in upper-case 8.3 names; XP5 uses `MARBLE_INIT.BIN`. */
   path: string;
   asset: string;
   sha256: string;
@@ -72,6 +72,12 @@ const httpsUrl = (value: unknown) => {
   }
 };
 const cardNames: ReadonlySet<unknown> = new Set(['install', 'rescue']);
+/** The XP5 boot ROM names its root loader with a long filename. It belongs to one firmware's card. */
+const xp5RootLoader = (file: SdCardFile) =>
+  file.path === 'MARBLE_INIT.BIN' &&
+  file.processor === 'X-Processor 5' &&
+  file.firmware !== undefined &&
+  cardNames.has(file.card);
 const optionalText = (value: unknown) =>
   value === undefined || (typeof value === 'string' && value.length > 0 && value.length < 200);
 function validateCard(value: unknown, firmwares: ReadonlySet<string>): SdCardFile[] {
@@ -81,7 +87,7 @@ function validateCard(value: unknown, firmwares: ReadonlySet<string>): SdCardFil
     if (
       !file ||
       typeof file.path !== 'string' ||
-      !sdCardPath.test(file.path) ||
+      (!sdCardPath.test(file.path) && !xp5RootLoader(file)) ||
       typeof file.asset !== 'string' ||
       !releaseFilename.test(file.asset) ||
       typeof file.sha256 !== 'string' ||
