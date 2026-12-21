@@ -34,7 +34,9 @@ pub struct Bytes {
     data: *mut u8,
     length: usize,
 }
-pub(crate) fn output(f: impl FnOnce(&mut Vec<u8>) -> Result<(), crux_core::bridge::BridgeError>) -> Bytes {
+pub(crate) fn output(
+    f: impl FnOnce(&mut Vec<u8>) -> Result<(), crux_core::bridge::BridgeError>,
+) -> Bytes {
     let mut bytes = vec![];
     if f(&mut bytes).is_err() {
         return Bytes {
