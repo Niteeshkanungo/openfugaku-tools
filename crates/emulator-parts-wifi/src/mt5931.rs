@@ -1339,6 +1339,7 @@ mod tests {
             wpa2_passphrase: None,
             ntp: None,
             pc: None,
+            outage: None,
         }
     }
 
