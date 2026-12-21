@@ -58,7 +58,7 @@ struct BlackMagicRecordView: View {
       .frame(width: width, height: height)
       .offset(x: -safe.leading, y: -safe.top)
     }
-    .background(.black.ignoresSafeArea())
+    .background(Color.black.ignoresSafeArea())
     .foregroundStyle(.white)
     .buttonStyle(.plain)
     .monospacedDigit()
@@ -134,7 +134,7 @@ struct BlackMagicRecordView: View {
   private func values(wide: Bool) -> some View {
     HStack(spacing: 2) {
       ForEach(Array(screen.controls.enumerated()), id: \.element.code) { index, control in
-        if wide && index == 2 { Color.clear.frame(width: 150) }
+        if wide && index == 2 { Color.clear.frame(width: 160) }
         let active = selected == control.code
         Button { selected = active ? nil : control.code } label: {
           VStack(spacing: 2) {
