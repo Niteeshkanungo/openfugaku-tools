@@ -306,7 +306,21 @@ import XCTest
 
     XCUIDevice.shared.orientation = .landscapeLeft
     sleep(2)
+    let peak = app.buttons["monitor.assist.PEAK"].firstMatch
+    let next = app.buttons["monitor.assists.next"].firstMatch
+    XCTAssertTrue(peak.waitForExistence(timeout: 5))
+    XCTAssertTrue(next.isHittable)
+    XCTAssertLessThan(movie.frame.maxY, disp.frame.minY)
+    XCTAssertLessThan(peak.frame.maxX, shutter.frame.minX)
+    XCTAssertEqual(peak.frame.midY, shutter.frame.midY, accuracy: 6)
     capture("RecordLandscape")
+    peak.tap()
+    XCTAssertTrue(peak.wait(for: \.value, toEqual: "On", timeout: 3))
+    peak.tap()
+    next.tap()
+    XCTAssertTrue(peak.waitForNonExistence(timeout: 3))
+    for _ in 0..<4 where !peak.exists { next.tap() }
+    XCTAssertTrue(peak.isHittable)
     shutter.tap()
     XCTAssertTrue(plus.waitForExistence(timeout: 5))
     capture("RecordLandscapeDrawer")

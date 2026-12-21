@@ -57,7 +57,8 @@ struct RecordMonitorSurface<Picture: View>: View {
           size: proxy.size, safeArea: safe, sourceAspect: aspect, fill: false,
           showsValues: model.mounts(.cameraValues) && model.mode != .command,
           showsBottomBars: model.mode != .command && (model.mounts(.toolBar) || model.mounts(.cameraValues)),
-          topControlInset: window.topControlInset, valueCount: max(1, screen.controls.count))
+          topControlInset: window.topControlInset, valueCount: max(1, screen.controls.count),
+          chrome: .cinema)
         liveMonitor(layout)
       }
     }
