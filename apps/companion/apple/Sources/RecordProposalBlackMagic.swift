@@ -43,8 +43,9 @@ struct BlackMagicRecordView: View {
               values(wide: false).frame(height: 52).padding(.top, safe.top + 29)
               Spacer()
             }
-            portrait.frame(height: max(180, height - top - h - safe.bottom))
-              .position(x: width / 2, y: height - safe.bottom - max(180, height - top - h - safe.bottom) / 2)
+            let room = max(186, height - top - h - safe.bottom)
+            portrait(compact: room < 254).frame(height: room)
+              .position(x: width / 2, y: height - safe.bottom - room / 2)
           }
         }
         if !screen.canShoot {
@@ -183,14 +184,22 @@ struct BlackMagicRecordView: View {
     }
   }
 
-  private var portrait: some View {
+  private func portrait(compact: Bool) -> some View {
     VStack(spacing: 0) {
-      HStack { histogram; Spacer(); time }.padding(.horizontal, 16)
+      HStack {
+        histogram
+        Spacer()
+        if compact { HStack(spacing: 0) { tools } } else { time }
+      }.padding(.horizontal, 12)
       Spacer(minLength: 0)
-      HStack { tools }.frame(height: 44)
-      Spacer(minLength: 0)
-      ZStack { if let current { scale(current, vertical: false) } }.frame(height: 66)
-      Spacer(minLength: 0)
+      if !compact {
+        HStack(spacing: 24) { tools }
+        Spacer(minLength: 0)
+      }
+      if let current {
+        scale(current, vertical: false).frame(height: compact ? 48 : 66)
+        Spacer(minLength: 0)
+      }
       HStack {
         mode.frame(width: 80)
         Spacer()
@@ -198,8 +207,10 @@ struct BlackMagicRecordView: View {
         Spacer()
         menu.frame(width: 80)
       }.padding(.horizontal, 14)
-      Spacer(minLength: 0)
-    }.padding(.vertical, 6)
+    }.padding(.vertical, compact ? 2 : 10)
+      .overlay(alignment: .topTrailing) {
+        if compact { time.offset(y: -42).padding(.trailing, 10) }
+      }
   }
 
   private var histogram: some View {
@@ -221,16 +232,16 @@ struct BlackMagicRecordView: View {
   }
 
   @ViewBuilder private var tools: some View {
-    tool("Peaking", "viewfinder", $assists.image.peaking)
-    tool("Zebras", "line.diagonal", $assists.image.zebra)
-    tool("False color", "circle.lefthalf.filled", $assists.image.falseColor)
+    tool(.peaking, $assists.image.peaking)
+    tool(.zebra, $assists.image.zebra)
+    tool(.falseColor, $assists.image.falseColor)
   }
 
-  private func tool(_ name: String, _ icon: String, _ enabled: Binding<Bool>) -> some View {
+  private func tool(_ tool: MonitorAssistTool, _ enabled: Binding<Bool>) -> some View {
     Button { enabled.wrappedValue.toggle() } label: {
-      Image(systemName: icon).font(.system(size: 21)).frame(width: 46, height: 44)
+      MonitorAssistToolGlyph(tool: tool, size: 24).frame(width: 46, height: 44)
         .foregroundStyle(enabled.wrappedValue ? yellow : .white)
-    }.accessibilityLabel(name).accessibilityValue(enabled.wrappedValue ? "On" : "Off")
+    }.accessibilityLabel(tool.title).accessibilityValue(enabled.wrappedValue ? "On" : "Off")
   }
 
   private var menu: some View {
@@ -324,6 +335,7 @@ private struct BlackMagicScale: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .contentShape(Rectangle())
     }.disabled(label == nil)
+      .accessibilityIdentifier(active ? "blackmagic.current" : "blackmagic.stop.\(direction)")
   }
 }
 #endif
