@@ -10,7 +10,7 @@ struct RecordView: View {
   @ObservedObject var frameBuffer: LiveFrameBuffer
   @Environment(\.recordTabsVisible) private var tabsVisible
   @Environment(\.scenePhase) private var scenePhase
-  @State private var monitor = RecordMonitor()
+  @StateObject private var monitor = RecordMonitor()
   @State private var previousPolicy: MonitorAssistPolicy?
 
   private var screen: RecordScreen { session.view.record }

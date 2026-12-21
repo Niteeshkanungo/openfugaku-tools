@@ -1,4 +1,5 @@
 #if os(iOS)
+import Combine
 import Foundation
 import MonitorPresentation
 import MonitorUI
@@ -20,7 +21,7 @@ import OpenCineMedia
 
 /// The operator session owns DISP, locking, chrome edits, tool settings and scope positions.
 /// Camera discovery and command delivery stay in Companion's existing session.
-@MainActor @Observable final class RecordMonitor: ChromeEditHost {
+@MainActor @Observable final class RecordMonitor: ObservableObject, ChromeEditHost {
   typealias Palette = MonitorDefaultLivePalette
   typealias ChromeSection = MonitorDisplayChrome.Section
   typealias ChromeMode = MonitorDisplayMode
@@ -77,6 +78,12 @@ import OpenCineMedia
     seed(panels.parade, landscape: (0.72, 0.69), portrait: (0.75, 0.22))
     seed(panels.waveform, landscape: (0.72, 0.33), portrait: (0.73, 0.72))
     seed(panels.vectorscope, landscape: (0.26, 0.34), portrait: (0.31, 0.72))
+    if panels.trafficLights.position == nil {
+      panels.trafficLights.position = .init(xFraction: 0.10, yFraction: 0.50)
+    }
+    if panels.trafficLights.positionPortrait == nil {
+      panels.trafficLights.positionPortrait = .init(xFraction: 0.60, yFraction: 0.22)
+    }
     let store = SavedCamerasStore(document: .userDefaults(storage, key: "\(namespace).cameras"))
     let shell = ShellModel(cameras: CamerasModel(integrations: [], store: store))
     control = shell.control
