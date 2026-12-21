@@ -2,7 +2,7 @@ import XCTest
 
 /// Screenshots every Record proposal on the Studio sample, in portrait and landscape.
 @MainActor final class RecordProposalsUITests: XCTestCase {
-  private static let proposals = ["monitor", "javity", "janker", "cojex", "fusion"]
+  private static let proposals = ["monitor", "blackmagic", "javity", "janker", "cojex", "fusion"]
 
   override func setUp() {
     continueAfterFailure = true
@@ -54,6 +54,38 @@ import XCTest
     capture("switcher-menu")
     monitor.tap()
     XCTAssertTrue(app.buttons["monitor.system.record"].firstMatch.waitForExistence(timeout: 5))
+  }
+
+  func testBlackMagic() {
+    let app = launchRecord("blackmagic")
+    let shutter = app.buttons["blackmagic.shutter"]
+    let iso = app.buttons["blackmagic.ISO"]
+    let finder = app.descendants(matching: .any)["blackmagic.finder"].firstMatch
+    XCTAssertTrue(iso.waitForExistence(timeout: 6))
+    let picture = finder.frame
+    let position = shutter.frame
+    capture("blackmagic-portrait")
+    iso.tap()
+    XCTAssertEqual(finder.frame, picture)
+    XCTAssertEqual(shutter.frame, position)
+    app.buttons["800"].firstMatch.tap()
+    XCTAssertTrue(iso.wait(for: \.value, toEqual: "800", timeout: 4))
+    capture("blackmagic-portrait-iso")
+    rotate(.landscapeLeft)
+    XCTAssertEqual(finder.frame.width, finder.frame.height * 1.5, accuracy: 1)
+    let wide = finder.frame
+    capture("blackmagic-landscape-iso")
+    finder.swipeUp()
+    XCTAssertTrue(iso.waitForNonExistence(timeout: 4))
+    capture("blackmagic-clean")
+    finder.swipeDown()
+    XCTAssertTrue(iso.waitForExistence(timeout: 4))
+    XCTAssertEqual(finder.frame, wide)
+    iso.tap()
+    shutter.tap()
+    XCTAssertTrue(shutter.wait(for: \.label, toEqual: "Stop recording", timeout: 5))
+    capture("blackmagic-landscape")
+    shutter.tap()
   }
 
   func testFusion() {

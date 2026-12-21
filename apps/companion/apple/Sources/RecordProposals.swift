@@ -7,6 +7,7 @@ import SwiftUI
 /// top of the screen switches between them so they can be compared on the same feed.
 enum RecordProposal: String, CaseIterable, Identifiable {
   case monitor
+  case blackmagic
   case javity
   case janker
   case cojex
@@ -16,6 +17,7 @@ enum RecordProposal: String, CaseIterable, Identifiable {
 
   var title: String {
     switch self {
+    case .blackmagic: "BlackMagic"
     case .monitor: "Monitor"
     case .javity: "javity"
     case .janker: "Janker"
@@ -39,10 +41,12 @@ struct RecordProposalSwitcher: View {
   @AppStorage("RecordProposal") private var selection = RecordProposal.monitor.rawValue
   @AppStorage("RecordFullScreen") private var portraitFullScreen = false
   @Environment(\.verticalSizeClass) private var verticalSizeClass
+  @State private var clean = false
   @State private var landscapeTabs = false
 
   private var landscape: Bool { verticalSizeClass == .compact }
-  private var tabsHidden: Bool { landscape ? !landscapeTabs : portraitFullScreen }
+  private var hideControls: Bool { proposal == .blackmagic && clean }
+  private var tabsHidden: Bool { hideControls || (landscape ? !landscapeTabs : portraitFullScreen) }
 
   private var proposal: RecordProposal { RecordProposal(rawValue: selection) ?? .monitor }
 
@@ -55,6 +59,8 @@ struct RecordProposalSwitcher: View {
           fullScreenButton
         }
         .padding(.top, 2)
+        .opacity(hideControls ? 0 : 1)
+        .allowsHitTesting(!hideControls)
       }
       .toolbar(tabsHidden ? .hidden : .visible, for: .tabBar)
       .environment(\.recordTabsVisible, !tabsHidden)
@@ -69,6 +75,7 @@ struct RecordProposalSwitcher: View {
 
   @ViewBuilder private var proposalView: some View {
     switch proposal {
+    case .blackmagic: BlackMagicRecordView(frameBuffer: frameBuffer, clean: $clean)
     case .monitor: RecordView(frameBuffer: frameBuffer)
     case .javity: JavityRecordView(frameBuffer: frameBuffer)
     case .janker: JankerRecordView(frameBuffer: frameBuffer)

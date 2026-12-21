@@ -178,7 +178,7 @@ impl Recorder {
                 studio_control(0x500d, "Shutter", "1/250", &[]),
                 studio_control(0x5007, "Aperture", "f/2.8", &[]),
                 studio_control(0x5010, "EV", "0.0", &[]),
-                studio_control(0x500f, "ISO", "400", &[]),
+                studio_control(0x500f, "ISO", "400", &[200, 400, 800, 1600, 3200, 6400]),
                 studio_control(0x5005, "WB", "Auto", &[]),
             ],
             settings: vec![
