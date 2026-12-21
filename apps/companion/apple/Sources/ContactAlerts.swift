@@ -214,7 +214,14 @@ struct BenchmarkIntervention: Equatable {
         center.remove([old.identifier])
         installed.removeValue(forKey: id)
       }
-      guard allowed else { return }
+      guard allowed else {
+        // Never silent: a missed contact would otherwise raise nothing.
+        for expectation in desired.values where expectation.alertDate > now() {
+          record("contactAlert.failure", ["denied": 1, "benchmark": expectation.benchmark ? 1 : 0],
+                 "\(expectation.title) · notifications are not allowed for Fujimod")
+        }
+        return
+      }
       for (id, expectation) in desired where installed[id] != expectation {
         guard version == generation else { return }
         center.remove([expectation.identifier])

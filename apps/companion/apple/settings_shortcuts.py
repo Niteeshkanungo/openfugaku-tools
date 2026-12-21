@@ -33,6 +33,12 @@ def attachment(**value) -> dict:
     return {"WFSerializationType": "WFTextTokenAttachment", "Value": value}
 
 
+def text(value: str) -> dict:
+    # Current Shortcuts shows a bare string parameter as empty and refuses to
+    # run: "Please choose a value for each parameter in this action."
+    return {"WFSerializationType": "WFTextTokenString", "Value": {"string": value, "attachmentsByRange": {}}}
+
+
 def open_url(url: str) -> list[dict]:
     source = action("url", WFURLActionURL=url)
     return [source, action("openurl", WFInput=attachment(
@@ -61,7 +67,7 @@ def workflow() -> bytes:
         group = str(uuid.uuid4()).upper()
         actions += [action("conditional", GroupingIdentifier=group, WFControlFlowMode=0,
                            WFInput={"Type": "Variable", "Variable": attachment(Type="ExtensionInput")}, WFCondition=4,
-                           WFConditionalActionString=command),
+                           WFConditionalActionString=text(command)),
                     *command_actions(command), action("nothing"), action("exit"),
                     action("conditional", GroupingIdentifier=group, WFControlFlowMode=2)]
     group = str(uuid.uuid4()).upper()
@@ -104,7 +110,7 @@ class WorkflowTests(unittest.TestCase):
         conditions = [a["WFWorkflowActionParameters"] for a in actions
                       if a["WFWorkflowActionIdentifier"].endswith(".conditional")
                       and a["WFWorkflowActionParameters"]["WFControlFlowMode"] == 0]
-        self.assertEqual([p["WFConditionalActionString"] for p in conditions], list(COMMANDS))
+        self.assertEqual([p["WFConditionalActionString"] for p in conditions], [text(c) for c in COMMANDS])
         for p in conditions:
             self.assertEqual(p["WFInput"], {"Type": "Variable", "Variable": attachment(Type="ExtensionInput")})
             self.assertEqual(p["WFCondition"], 4)  # Text “is”
