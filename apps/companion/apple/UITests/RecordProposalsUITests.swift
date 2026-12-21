@@ -69,7 +69,7 @@ import XCTest
     XCTAssertEqual(finder.frame, picture)
     XCTAssertEqual(shutter.frame, position)
     app.buttons["800"].firstMatch.tap()
-    XCTAssertTrue(iso.wait(for: \.value, toEqual: "800", timeout: 4))
+    XCTAssertEqual(iso.value as? String, "800")
     capture("blackmagic-portrait-iso")
     rotate(.landscapeLeft)
     XCTAssertEqual(finder.frame.width, finder.frame.height * 1.5, accuracy: 1)
