@@ -21,6 +21,10 @@ use std::{
 const LIMIT: Duration = Duration::from_secs(3600 + 60);
 const SAMPLE_SECONDS: &[u64] = &[60, 120, 300, 600, 1200, 1800];
 const QUEUE: usize = 32;
+/// Every camera log record becomes one diagnostics event of this name. They
+/// travel on an unbounded channel: none may be dropped, and the camera's
+/// ring bounds a connection's total.
+const LOG_EVENT: &str = "camera.Log";
 type Fields = BTreeMap<String, i64>;
 // Contact delivery must survive a full diagnostics queue. Keep only the latest
 // verified observation; the monitor checks its owning session before applying it.
@@ -240,6 +244,50 @@ pub(super) struct Contact {
     /// `seconds` is a disconnected-idle benchmark deadline.
     pub benchmark: bool,
     attempt: Option<Attempt>,
+    log: Vec<LogRecord>,
+}
+
+/// Names of the ten words of a camera lib/log record, in wire order.
+const LOG_WORDS: [&str; 10] = [
+    "sequence",
+    "ticks",
+    "timerOffset",
+    "event",
+    "context",
+    "subject",
+    "argument0",
+    "argument1",
+    "callback",
+    "invocation",
+];
+
+/// One 40-byte camera event log record (companion.proto camera_log).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct LogRecord([u32; 10]);
+impl LogRecord {
+    pub fn decode_all(bytes: &[u8]) -> Result<Vec<Self>> {
+        if bytes.is_empty() || bytes.len() % 40 != 0 {
+            return Err(format!(
+                "Invalid camera log length {} (expected whole 40-byte records)",
+                bytes.len()
+            )
+            .into());
+        }
+        Ok(bytes
+            .chunks_exact(40)
+            .map(|record| {
+                Self(std::array::from_fn(|i| {
+                    u32::from_le_bytes(record[i * 4..i * 4 + 4].try_into().unwrap())
+                }))
+            })
+            .collect())
+    }
+
+    fn fields(&self, fields: &mut Fields) {
+        for (name, word) in LOG_WORDS.iter().zip(self.0) {
+            fields.insert((*name).into(), i64::from(word));
+        }
+    }
 }
 impl Contact {
     pub fn decode(frame: &live_protocol::Frame) -> Result<Self> {
@@ -251,10 +299,17 @@ impl Contact {
             .as_deref()
             .map(Attempt::decode)
             .transpose()?;
+        let log = frame
+            .camera_log
+            .as_deref()
+            .map(LogRecord::decode_all)
+            .transpose()?
+            .unwrap_or_default();
         Ok(Self {
             seconds: frame.expect_contact_seconds,
             benchmark: frame.benchmark_expectation == Some(true),
             attempt,
+            log,
         })
     }
 
@@ -282,6 +337,7 @@ pub(super) struct Worker {
     contact: PendingContact,
     failure: Failure,
     samples: mpsc::Receiver<Sample>,
+    logs: mpsc::Receiver<Fields>,
 }
 
 impl Worker {
@@ -299,6 +355,7 @@ impl Worker {
         });
         let endpoint = Arc::downgrade(&owner);
         let (tx, samples) = mpsc::sync_channel(QUEUE);
+        let (log_tx, logs) = mpsc::channel();
         let contact = Arc::new(Mutex::new(None));
         let pending = contact.clone();
         let failure = Failure::default();
@@ -326,6 +383,10 @@ impl Worker {
                             ));
                         }
                         fields.insert("connection".into(), connection.into());
+                        if event == LOG_EVENT {
+                            let _ = log_tx.send(fields);
+                            return;
+                        }
                         let _ = tx.try_send(Sample::Event(event, fields));
                     },
                     &mut payload,
@@ -344,6 +405,7 @@ impl Worker {
             connection,
             contact,
             failure,
+            logs,
         })
     }
 
@@ -378,6 +440,10 @@ impl Worker {
                     );
                 }
             }
+            changed = true;
+        }
+        for fields in self.logs.try_iter() {
+            monitor.record(LOG_EVENT, fields);
             changed = true;
         }
         // After the queued samples, so the failure follows the last probe.
@@ -544,6 +610,14 @@ fn run(
                 ]);
                 attempt.fields(&mut fields);
                 (stream.report)("benchmark.Attempt", fields);
+            }
+            for entry in &contact.log {
+                let mut fields = Fields::from([
+                    ("record".into(), record.into()),
+                    ("receivedMs".into(), received.time_ms),
+                ]);
+                entry.fields(&mut fields);
+                (stream.report)(LOG_EVENT, fields);
             }
             sent?;
             record = reply + 1;
@@ -733,6 +807,25 @@ mod tests {
             expect_contact_seconds: seconds,
             benchmark_record: record.map(Into::into),
             benchmark_expectation: None,
+            camera_log: None,
+        }
+    }
+
+    #[test]
+    fn camera_log_decodes_whole_records_in_order() {
+        let bytes: Vec<u8> = (0..20u32).flat_map(u32::to_le_bytes).collect();
+        let mut frame = contact_frame(Some(10), None);
+        frame.camera_log = Some(bytes.into());
+        let contact = Contact::decode(&frame).unwrap();
+        assert_eq!(contact.log.len(), 2);
+        let mut fields = Fields::new();
+        contact.log[1].fields(&mut fields);
+        assert_eq!(fields["sequence"], 10);
+        assert_eq!(fields["event"], 13);
+        assert_eq!(fields["invocation"], 19);
+        for length in [0usize, 39, 41] {
+            frame.camera_log = Some(vec![0; length].into());
+            assert!(Contact::decode(&frame).is_err(), "{length}");
         }
     }
 

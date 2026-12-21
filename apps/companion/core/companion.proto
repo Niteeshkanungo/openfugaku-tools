@@ -37,6 +37,12 @@ message Frame {
   // Marks expect_contact_seconds as a benchmark deadline: a miss asks the
   // phone owner to recover the hotspot instead of reporting overdue contact.
   optional bool benchmark_expectation = 15;
+  // Camera event log in any authenticated idle probe: whole 40-byte
+  // little-endian lib/log records, oldest first, each sent once. Words:
+  // sequence, coarse tick, timer offset, event, context, subject,
+  // argument0, argument1, callback, invocation. Event numbers follow
+  // lib/log events.def at the camera build's commit. Two-byte key.
+  optional bytes camera_log = 16;
   oneof body {
     bytes jpeg = 1;       // 1..131072 original bytes. No compression or escaping.
     Advisory advisory = 2;
