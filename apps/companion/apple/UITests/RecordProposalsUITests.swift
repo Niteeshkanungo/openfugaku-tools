@@ -93,6 +93,24 @@ import XCTest
     XCTAssertTrue(shutter.wait(for: \.label, toEqual: "Stop recording", timeout: 5))
     capture("blackmagic-landscape")
     shutter.tap()
+    XCTAssertTrue(shutter.wait(for: \.label, toEqual: "Record video", timeout: 5))
+    let wb = app.buttons["blackmagic.WB"]
+    wb.tap()
+    app.buttons["blackmagic.stop.1"].tap()
+    XCTAssertEqual(wb.value as? String, "Daylight")
+    capture("blackmagic-wb")
+    app.buttons["Focus marks"].tap()
+    finder.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5)).tap()
+    let first = app.buttons["Focus 1"]
+    first.tap()
+    XCTAssertEqual(first.value as? String, "4, 4")
+    finder.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    app.buttons["Focus 2"].tap()
+    first.tap()
+    capture("blackmagic-marks")
+    XCTAssertEqual(finder.frame, wide)
+    app.buttons["record.proposal"].tap()
+    XCTAssertTrue(app.buttons["Monitor"].firstMatch.waitForExistence(timeout: 3))
   }
 
   func testFusion() {

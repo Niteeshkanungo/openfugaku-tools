@@ -4,16 +4,26 @@ import MonitorUI
 import OpenCineApple
 import SwiftUI
 
-struct BlackMagicRecordView: View {
+extension Color {
+  static let openCineYellow = Color(red: 1, green: 225.0 / 255, blue: 0)
+}
+
+struct BlackMagicRecordView<Switcher: View>: View {
+  @Environment(\.verticalSizeClass) private var verticalSize
   @EnvironmentObject private var session: Session
   @ObservedObject var frameBuffer: LiveFrameBuffer
   @Binding var clean: Bool
+  @ViewBuilder let switcher: () -> Switcher
+  @State private var showMarks = false
+  @State private var marks: [Int: FocusPoint] = [:]
+  @State private var grid = false
+  @State private var guides = false
   @State private var selected: UInt16?
   @State private var previous: MonitorAssistPolicy?
   @State private var assists = MonitorAssistPolicy()
   @State private var photo = false
 
-  private let yellow = Color(red: 1, green: 225.0 / 255, blue: 0)
+  private let yellow = Color.openCineYellow
   private var screen: RecordScreen { session.view.record }
   private var current: RecordControl? { screen.controls.first { $0.code == selected && $0.writable } }
   private var policy: MonitorAssistPolicy {
@@ -27,26 +37,33 @@ struct BlackMagicRecordView: View {
       let safe = proxy.safeAreaInsets
       let width = proxy.size.width + safe.leading + safe.trailing
       let height = proxy.size.height + safe.top + safe.bottom
-      let wide = width > height
+      let wide = verticalSize == .compact
       let aspect = max(0.01, frameBuffer.sourceAspect)
       let w = min(width, height * aspect)
       let h = w / aspect
       let top = wide ? (height - h) / 2 : min(safe.top + 84, height - h)
+      // Keep the same picture rect through adjustments, clean view and recording.
+      let rail = min(150, max(112, width - w - safe.leading - safe.trailing))
+      let x = wide ? max(0, (width - w - rail + safe.leading - safe.trailing) / 2) : (width - w) / 2
       ZStack {
         finder.frame(width: w, height: h)
-          .position(x: width / 2, y: top + h / 2)
-        if !clean && screen.canShoot {
-          if wide {
-            landscape(safe: safe, margin: (width - w) / 2)
-          } else {
-            VStack(spacing: 0) {
-              values(wide: false).frame(height: 52).padding(.top, safe.top + 29)
-              Spacer()
+          .position(x: x + w / 2, y: top + h / 2)
+        if wide {
+          if !clean {
+            if screen.canShoot {
+              let edge = min(x + w, width - safe.trailing - rail)
+              landscape.frame(width: edge - x, height: height)
+                .position(x: (x + edge) / 2, y: height / 2)
             }
-            let room = max(186, height - top - h - safe.bottom)
-            portrait(compact: room < 254).frame(height: room)
-              .position(x: width / 2, y: height - safe.bottom - room / 2)
+            sideRail.frame(width: rail, height: height)
+              .position(x: width - safe.trailing - rail / 2, y: height / 2)
           }
+        } else if !clean && screen.canShoot {
+          values(wide: false).frame(width: width, height: 52)
+            .position(x: width / 2, y: safe.top + 55)
+          let room = max(186, height - top - h - safe.bottom)
+          portrait(compact: room < 254).frame(height: room)
+            .position(x: width / 2, y: height - safe.bottom - room / 2)
         }
         if !screen.canShoot {
           connection
@@ -72,8 +89,11 @@ struct BlackMagicRecordView: View {
     .onChange(of: screen.isRecording, initial: true) { _, rolling in
       if rolling { photo = false }
     }
+    .onChange(of: screen.camera) { _, _ in marks.removeAll() }
+    .onChange(of: screen.focusColumns) { _, _ in marks.removeAll() }
+    .onChange(of: screen.focusRows) { _, _ in marks.removeAll() }
     .onChange(of: screen.canShoot) { _, ready in
-      if !ready { clean = false; selected = nil }
+      if !ready { clean = false; selected = nil; showMarks = false; marks.removeAll() }
     }
     .onDisappear {
       if let previous { frameBuffer.policy = previous }
@@ -104,6 +124,32 @@ struct BlackMagicRecordView: View {
       let rows = max(1, Int(screen.focusRows))
       RecordLivePicture(frameBuffer: frameBuffer)
         .overlay {
+          if !clean {
+            if grid {
+              Path { path in
+                for part in [1.0 / 3, 2.0 / 3] {
+                  let w = proxy.size.width, h = proxy.size.height
+                  path.move(to: CGPoint(x: w * part, y: 0))
+                  path.addLine(to: CGPoint(x: w * part, y: h))
+                  path.move(to: CGPoint(x: 0, y: h * part))
+                  path.addLine(to: CGPoint(x: w, y: h * part))
+                }
+              }.stroke(.white.opacity(0.65), lineWidth: 0.75)
+            }
+            if guides {
+              Rectangle().stroke(.white, lineWidth: 1).aspectRatio(16 / 9, contentMode: .fit)
+            }
+            if showMarks {
+              ForEach(marks.keys.sorted(), id: \.self) { number in
+                if let point = marks[number] {
+                  Text(String(number)).font(.caption.bold()).foregroundStyle(.black)
+                    .frame(width: 21, height: 21).background(markColor(number), in: Circle())
+                    .position(x: (CGFloat(point.column) - 0.5) * proxy.size.width / CGFloat(cols),
+                              y: (CGFloat(point.row) - 0.5) * proxy.size.height / CGFloat(rows))
+                }
+              }
+            }
+          }
           if let point = screen.focusPoint, !clean {
             RoundedRectangle(cornerRadius: 6).stroke(yellow, lineWidth: 1.5)
               .frame(width: 46, height: 38)
@@ -132,72 +178,20 @@ struct BlackMagicRecordView: View {
     }
   }
 
-  private func values(wide: Bool) -> some View {
-    HStack(spacing: 2) {
-      ForEach(Array(screen.controls.enumerated()), id: \.element.code) { index, control in
-        if wide && index == 2 { Color.clear.frame(width: 160) }
-        let active = selected == control.code
-        Button { selected = active ? nil : control.code } label: {
-          VStack(spacing: 2) {
-            Text(control.label == "Aperture" ? "IRIS" : control.label.uppercased())
-              .font(.system(size: 10, weight: .semibold)).tracking(0.7)
-            Text(control.value).font(.system(size: 17, weight: .semibold))
-          }
-          .lineLimit(1).minimumScaleFactor(0.55)
-          .frame(maxWidth: .infinity, minHeight: 44)
-          .foregroundStyle(active ? .black : .white)
-          .background(active ? yellow : .clear, in: RoundedRectangle(cornerRadius: 5))
-          .contentShape(Rectangle())
-        }
-        .disabled(!control.writable)
-        .opacity(control.writable ? 1 : 0.55)
-        .accessibilityIdentifier("blackmagic." + control.label)
-        .accessibilityValue(control.value)
-      }
-    }
-  }
-
-  private func landscape(safe: EdgeInsets, margin: CGFloat) -> some View {
-    let left = max(margin, safe.leading + 52)
-    let right = max(margin, safe.trailing + 72)
-    return ZStack {
-      VStack(spacing: 0) {
-        values(wide: true).frame(height: 54)
-          .padding(.horizontal, max(left, right))
-          .background(LinearGradient(colors: [.black.opacity(0.85), .clear], startPoint: .top, endPoint: .bottom))
-        Spacer()
-        HStack {
-          histogram
-          Spacer()
-          time
-        }.padding(.leading, left + 10).padding(.trailing, right + 10)
-          .padding(.bottom, 14)
-      }
-      HStack(spacing: 0) {
-        VStack(spacing: 12) { tools }.frame(width: left - safe.leading)
-        Spacer()
-        if let current {
-          scale(current, vertical: true).frame(width: 96, height: 224)
-        }
-        VStack(spacing: 24) { mode; shutter; menu }.frame(width: right - safe.trailing)
-      }.padding(.leading, safe.leading).padding(.trailing, safe.trailing)
-    }
-  }
-
   private func portrait(compact: Bool) -> some View {
     VStack(spacing: 0) {
       HStack {
         histogram
         Spacer()
-        if compact { HStack(spacing: 0) { tools } } else { time }
+        if compact { HStack(spacing: 0) { tools } } else { time; Spacer(); statusReadouts }
       }.padding(.horizontal, 12)
       Spacer(minLength: 0)
       if !compact {
-        HStack(spacing: 24) { tools }
+        HStack(spacing: 12) { tools; focusTool; framing }
         Spacer(minLength: 0)
       }
-      if let current {
-        scale(current, vertical: false).frame(height: compact ? 48 : 66)
+      if current != nil || showMarks {
+        adjustment(vertical: false).frame(height: compact ? 48 : 66)
         Spacer(minLength: 0)
       }
       HStack {
@@ -209,7 +203,7 @@ struct BlackMagicRecordView: View {
       }.padding(.horizontal, 14)
     }.padding(.vertical, compact ? 2 : 10)
       .overlay(alignment: .topTrailing) {
-        if compact { time.offset(y: -42).padding(.trailing, 10) }
+        if compact { time.offset(y: -48).padding(.trailing, 10) }
       }
   }
 
@@ -220,15 +214,6 @@ struct BlackMagicRecordView: View {
       .padding(4).frame(width: 130, height: 54)
       .background(.black.opacity(0.64), in: RoundedRectangle(cornerRadius: 6))
       .allowsHitTesting(false)
-  }
-
-  private var time: some View {
-    let t = Int(screen.recordingSeconds)
-    return HStack(spacing: 7) {
-      if screen.isRecording { Circle().fill(.red).frame(width: 9, height: 9) }
-      Text(String(format: "%02d:%02d:%02d", t / 3600, t / 60 % 60, t % 60))
-        .font(.system(size: 16, weight: .medium))
-    }.padding(7).background(.black.opacity(0.6), in: Capsule())
   }
 
   @ViewBuilder private var tools: some View {
@@ -261,9 +246,9 @@ struct BlackMagicRecordView: View {
 
   private var shutter: some View {
     Button { session.record(.command(photo ? .shutter : .toggleMovie)) } label: {
-      Circle().strokeBorder(.white, lineWidth: 2).frame(width: 66, height: 66)
+      Circle().strokeBorder(.white, lineWidth: 1.5).frame(width: 60, height: 60)
         .overlay {
-          let size: CGFloat = screen.isRecording ? 26 : 54
+          let size: CGFloat = screen.isRecording ? 28 : photo ? 50 : 30
           RoundedRectangle(cornerRadius: screen.isRecording ? 5 : 27)
             .fill(photo ? .white : .red).frame(width: size, height: size)
         }
@@ -271,71 +256,311 @@ struct BlackMagicRecordView: View {
       .accessibilityIdentifier("blackmagic.shutter")
   }
 
-  private func scale(_ control: RecordControl, vertical: Bool) -> some View {
-    BlackMagicScale(control: control, vertical: vertical, yellow: yellow) { direction in
-      guard current?.code == control.code, screen.canShoot else { return }
-      session.stepRecordControl(control.code, increment: direction > 0)
-    }.id(control.code)
+  private var time: some View {
+    let t = Int(screen.recordingSeconds)
+    return VStack(spacing: 1) {
+      Text(screen.camera ?? (photo ? "PHOTO" : "VIDEO"))
+        .font(.system(size: 10, weight: .semibold))
+      Text(String(format: "%02d:%02d:%02d", t / 3600, t / 60 % 60, t % 60))
+        .font(.system(size: 23, weight: .regular))
+        .foregroundStyle(screen.isRecording ? .red : .white)
+    }
+    .lineLimit(1).minimumScaleFactor(0.6)
+    .shadow(color: .black, radius: 2)
+  }
+
+  private var statusReadouts: some View {
+    HStack(spacing: 10) {
+      if let shots = screen.readouts.first(where: { $0.code == 0xd229 }) {
+        Label(shots.value, systemImage: "photo")
+      }
+      if let battery = screen.readouts.first(where: { $0.code == 0xd242 }) {
+        Text(battery.value)
+          .padding(.horizontal, 4).overlay(RoundedRectangle(cornerRadius: 3).stroke())
+          .accessibilityLabel("Camera battery " + battery.value)
+      }
+    }
+    .font(.system(size: 12, weight: .semibold))
+    .padding(7).background(.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 5))
+    .allowsHitTesting(false)
+  }
+
+  private func values(wide: Bool) -> some View {
+    HStack(spacing: 1) {
+      if wide, let fps = frameBuffer.frameRate {
+        readout("LIVE FPS", String(format: "%.1f", fps), active: false)
+      }
+      ForEach(Array(screen.controls.enumerated()), id: \.element.code) { index, control in
+        if wide && index == min(2, screen.controls.count - 1) {
+          time.frame(maxWidth: 116).layoutPriority(1)
+        }
+        let active = selected == control.code
+        Button {
+          showMarks = false
+          selected = active ? nil : control.code
+        } label: {
+          readout(control.label == "Aperture" ? "IRIS" : control.label.uppercased(), control.value, active: active)
+        }
+        .disabled(!control.writable)
+        .opacity(control.writable ? 1 : 0.65)
+        .accessibilityIdentifier("blackmagic." + control.label)
+        .accessibilityValue(control.value)
+      }
+      if wide && screen.controls.isEmpty { time }
+    }
+  }
+
+  private func readout(_ title: String, _ value: String, active: Bool) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(title).font(.system(size: 10, weight: .semibold)).tracking(0.5)
+      Text(value).font(.system(size: 16, weight: .medium))
+    }
+    .lineLimit(1).minimumScaleFactor(0.5)
+    .padding(.horizontal, 4)
+    .frame(maxWidth: .infinity, minHeight: 44)
+    .foregroundStyle(active ? .black : .white)
+    .shadow(color: active ? .clear : .black, radius: 2)
+    .background(active ? yellow : .clear, in: RoundedRectangle(cornerRadius: 4))
+    .contentShape(Rectangle())
+  }
+
+  private var landscape: some View {
+    let open = current != nil || showMarks
+    return ZStack(alignment: .trailing) {
+      VStack(spacing: 0) {
+        values(wide: true).padding(.top, 6).padding(.bottom, 8)
+          .background(LinearGradient(colors: [.black.opacity(0.66), .clear], startPoint: .top, endPoint: .bottom))
+        Spacer()
+        HStack(alignment: .bottom) {
+          histogram
+          Spacer()
+          statusReadouts
+        }.padding(10)
+      }.padding(.trailing, open ? 108 : 0)
+      if open { adjustment(vertical: true).frame(width: 108) }
+    }
+  }
+
+  private var sideRail: some View {
+    HStack(spacing: 0) {
+      VStack(spacing: 0) {
+        if screen.canShoot {
+          framing
+          Spacer(minLength: 0)
+          focusTool
+          Spacer(minLength: 0)
+          tool(.zebra, $assists.image.zebra)
+          Spacer(minLength: 0)
+          shutter
+          Spacer(minLength: 0)
+          tool(.peaking, $assists.image.peaking)
+          Spacer(minLength: 0)
+          tool(.falseColor, $assists.image.falseColor)
+          Spacer(minLength: 0)
+          mode
+        }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .padding(.vertical, 4).background(Color(white: 0.045))
+      VStack(spacing: 0) {
+        switcher()
+        Spacer()
+        destination("Review", "film", .review)
+        Spacer()
+        destination("Camera", "camera", .camera)
+        Spacer()
+        destination("Settings", "gearshape", .settings)
+      }
+      .frame(width: 54).padding(.vertical, 18)
+    }.background(.black)
+  }
+
+  private func destination(_ name: String, _ icon: String, _ tab: Tab) -> some View {
+    Button { session.send(.navigate(tab)) } label: {
+      VStack(spacing: 5) {
+        Image(systemName: icon).font(.system(size: 19))
+        Text(name).font(.system(size: 10, weight: .medium))
+      }.frame(width: 54, height: 54)
+    }.disabled(screen.isRecording).opacity(screen.isRecording ? 0.35 : 0.88)
+  }
+
+  private var framing: some View {
+    Menu {
+      Toggle("Grid", isOn: $grid)
+      Toggle("16:9", isOn: $guides)
+      Toggle("Zebra", isOn: $assists.image.zebra)
+      ForEach([70, 80, 90, 95, 100], id: \.self) { ire in
+        Button("Zebra \(ire) IRE") {
+          assists.image.zebraSpec.highlightIRE = Double(ire)
+          assists.image.zebraSpec.midtoneEnabled = false
+          assists.image.zebra = true
+        }
+      }
+      Button("Clean") { clean = true }
+      if screen.canStop {
+        Button("Disconnect", role: .destructive) { session.record(.stop) }.disabled(screen.isRecording)
+      }
+    } label: {
+      Image(systemName: "viewfinder").font(.title2).frame(width: 44, height: 44)
+        .foregroundStyle(grid || guides ? yellow : .white)
+    }.accessibilityLabel("Frame guides")
+  }
+
+  private var focusTool: some View {
+    Button {
+      selected = nil
+      showMarks.toggle()
+    } label: {
+      Image(systemName: "viewfinder.circle").font(.title2).frame(width: 44, height: 44)
+        .foregroundStyle(showMarks ? yellow : .white)
+    }.accessibilityLabel("Focus marks")
+  }
+
+  private func markColor(_ number: Int) -> Color {
+    number == 1 ? yellow : number == 2 ? .cyan : .pink
+  }
+
+  @ViewBuilder private func adjustment(vertical: Bool) -> some View {
+    if showMarks {
+      let layout = vertical ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+      layout {
+        ForEach(1...3, id: \.self) { number in
+          let saved = marks[number]
+          Button {
+            if let saved { session.record(.command(.focus(column: saved.column, row: saved.row))) }
+            else { marks[number] = screen.focusPoint }
+          } label: {
+            Text(String(number)).font(.headline).frame(width: 44, height: 44)
+              .foregroundStyle(saved == nil ? markColor(number) : .black)
+              .background(saved == nil ? Color.black.opacity(0.45) : markColor(number), in: Circle())
+          }
+          .disabled(saved == nil && screen.focusPoint == nil)
+          .accessibilityLabel("Focus \(number)")
+          .accessibilityValue(saved.map { "\($0.column), \($0.row)" } ?? "Empty")
+          .contextMenu {
+            Button("Replace") { marks[number] = screen.focusPoint }.disabled(screen.focusPoint == nil)
+            Button("Clear") { marks[number] = nil }
+          }
+        }
+        Button { marks.removeAll() } label: {
+          Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44)
+        }.accessibilityLabel("Reset focus marks")
+      }.frame(maxWidth: .infinity, maxHeight: .infinity).background(.black.opacity(0.5))
+    } else if let current {
+      BlackMagicScale(control: current, vertical: vertical) { option in
+        guard screen.canShoot, self.current?.code == current.code else { return }
+        session.record(.command(.setProperty(code: current.code, value: option.value)))
+      } step: { up in
+        guard screen.canShoot, self.current?.code == current.code else { return }
+        session.stepRecordControl(current.code, increment: up)
+      }.id(current.code)
+    }
   }
 }
 
+/// Drag a candidate value while the top readout continues to reflect the camera.
+/// Send one enumerated value on release, even when the drag crosses many stops.
 private struct BlackMagicScale: View {
   let control: RecordControl
   let vertical: Bool
-  let yellow: Color
-  let step: (Int) -> Void
-  @State private var lastTick = 0
+  let choose: (RecordOption) -> Void
+  let step: (Bool) -> Void
+  @GestureState private var travel: CGFloat = 0
+  private let yellow = Color.openCineYellow
+  private var pitch: CGFloat { vertical ? 50 : 76 }
+  private var options: [RecordOption] { control.options }
+  private var index: Int? { options.firstIndex { $0.label == control.value } }
 
-  private var index: Int? { control.options.firstIndex { $0.label == control.value } }
+  private func delta(_ drag: DragGesture.Value) -> CGFloat {
+    vertical ? -drag.translation.height : drag.translation.width
+  }
 
-  private func neighbor(_ direction: Int) -> String? {
-    guard let index else { return direction > 0 ? "+" : "−" }
-    let next = index + direction
-    return control.options.indices.contains(next) ? control.options[next].label : nil
+  private func target(_ origin: Int, _ distance: CGFloat) -> Int {
+    min(options.count - 1, max(0, origin + Int((distance / pitch).rounded())))
   }
 
   var body: some View {
-    let layout = vertical ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
-    layout {
-      stop(vertical ? 1 : -1)
-      stop(0)
-      stop(vertical ? -1 : 1)
-    }
-    .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 10))
-    .contentShape(Rectangle())
-    .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { drag in
-      let distance = vertical ? -drag.translation.height : drag.translation.width
-      let tick = Int(distance / 36)
-      if tick != lastTick {
-        let direction = tick > lastTick ? 1 : -1
-        if neighbor(direction) != nil { step(direction) }
-        lastTick = tick
-      }
-    }.onEnded { _ in lastTick = 0 })
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("blackmagic.scale")
-  }
-
-  private func stop(_ direction: Int) -> some View {
-    let active = direction == 0
-    let label = active ? control.value : neighbor(direction)
-    return Button { if !active { step(direction) } } label: {
-      VStack(spacing: 5) {
-        Text(label ?? "").font(.system(size: active ? 20 : 16, weight: .semibold))
-          .lineLimit(1).minimumScaleFactor(0.5)
-        if label != nil {
-          HStack(spacing: 5) {
-            ForEach(-3...3, id: \.self) { tick in
-              Rectangle().frame(width: tick == 0 ? 2 : 1, height: tick == 0 ? 12 : 5)
+    Group {
+      if let index {
+        GeometryReader { proxy in
+          let size = proxy.size
+          let center = (vertical ? size.height : size.width) / 2
+          let radius = max(1, Int((center - pitch / 2) / pitch))
+          let selected = target(index, travel)
+          let middle = min(max(radius, selected), max(radius, options.count - 1 - radius))
+          let start = options.count <= 2 * radius + 1 ? CGFloat(options.count - 1) / 2 : CGFloat(middle)
+          let low = max(0, middle - radius - 1)
+          let high = min(options.count - 1, middle + radius + 1)
+          ZStack(alignment: .topLeading) {
+            ForEach(low...high, id: \.self) { i in
+              let position = center + (CGFloat(i) - start) * pitch * (vertical ? -1 : 1)
+              choice(i, origin: index, selected: i == selected)
+                .position(x: vertical ? size.width / 2 : position, y: vertical ? position : size.height / 2)
+            }
+            if vertical {
+              let y = center - (CGFloat(selected) - start) * pitch
+              let offset = travel - CGFloat(selected - index) * pitch
+              Text(options[selected].label)
+                .font(.system(size: 17, weight: .medium)).lineLimit(1).minimumScaleFactor(0.6)
+                .frame(width: 78, height: 34).background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 4))
+                .overlay(alignment: .trailing) {
+                  Rectangle().fill(yellow).frame(width: 26, height: 2).offset(x: 26)
+                }
+                .position(x: -31, y: min(size.height - 18, max(18, y - offset)))
+                .allowsHitTesting(false)
             }
           }
+          .frame(width: size.width, height: size.height)
+          .contentShape(Rectangle())
+          .simultaneousGesture(DragGesture(minimumDistance: 8)
+            .updating($travel) { value, state, _ in state = delta(value) }
+            .onEnded { value in
+              let next = target(index, delta(value))
+              if next != index { choose(options[next]) }
+            })
+          .sensoryFeedback(.selection, trigger: selected)
         }
+      } else {
+        // Some bodies expose only a step command, without any list of values.
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
+        layout {
+          stepButton(up: vertical)
+          Text(control.value).font(.headline).foregroundStyle(yellow).lineLimit(1).minimumScaleFactor(0.5)
+          stepButton(up: !vertical)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
       }
-      .foregroundStyle(active ? yellow : .white)
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    .background(.black.opacity(0.52))
+    .mask(Rectangle().padding(.leading, vertical ? -80 : 0))
+  }
+
+  private func stepButton(up: Bool) -> some View {
+    Button { step(up) } label: {
+      Image(systemName: up ? "plus" : "minus").frame(width: 44, height: 44)
+    }.accessibilityLabel(up ? "Increase" : "Decrease")
+  }
+
+  private func choice(_ i: Int, origin: Int, selected: Bool) -> some View {
+    let label = options[i].label
+    return Button {
+      if i != origin { choose(options[i]) }
+    } label: {
+      let layout = vertical ? AnyLayout(HStackLayout(spacing: 2)) : AnyLayout(VStackLayout(spacing: 2))
+      layout {
+        if vertical { Spacer(minLength: 0) }
+        Rectangle().fill(selected ? yellow : Color.white.opacity(0.65))
+          .frame(width: vertical ? 14 : 1, height: vertical ? 1 : 9)
+        Text(label).font(.system(size: 14, weight: .semibold))
+          .lineLimit(1).minimumScaleFactor(0.5)
+          .frame(width: vertical ? 58 : 72, height: vertical ? 40 : 30)
+          .foregroundStyle(selected ? .black : .white)
+          .background(selected ? yellow : .clear, in: RoundedRectangle(cornerRadius: 5))
+      }
+      .frame(width: vertical ? 108 : pitch, height: vertical ? pitch : 46)
       .contentShape(Rectangle())
-    }.disabled(label == nil)
-      .accessibilityIdentifier(active ? "blackmagic.current" : "blackmagic.stop.\(direction)")
+    }
+    .accessibilityLabel(label)
+    .accessibilityIdentifier(i == origin ? "blackmagic.current" : "blackmagic.stop.\(i - origin)")
   }
 }
 #endif
