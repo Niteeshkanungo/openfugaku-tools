@@ -375,7 +375,7 @@ struct BlackMagicRecordView<Switcher: View>: View {
     }.background(.black)
   }
 
-  private func destination(_ name: String, _ icon: String, _ tab: Tab) -> some View {
+  private func destination(_ name: String, _ icon: String, _ tab: CompanionTypes.Tab) -> some View {
     Button { session.send(.navigate(tab)) } label: {
       VStack(spacing: 5) {
         Image(systemName: icon).font(.system(size: 19))
@@ -540,6 +540,19 @@ private struct BlackMagicScale: View {
     }.accessibilityLabel(up ? "Increase" : "Decrease")
   }
 
+  private func presetSymbol(_ option: RecordOption) -> String? {
+    guard control.code == 0x5005 else { return nil }
+    switch option.value {
+    case 4: return "sun.max"
+    case 6: return "lightbulb"
+    case 0x8001...0x8003: return "light.cylindrical.ceiling"
+    case 0x8006: return "cloud"
+    case 0x800a: return "camera.filters"
+    case 0x800d: return "thermometer.medium"
+    default: return nil
+    }
+  }
+
   private func choice(_ i: Int, origin: Int, selected: Bool) -> some View {
     let label = options[i].label
     return Button {
@@ -550,7 +563,13 @@ private struct BlackMagicScale: View {
         if vertical { Spacer(minLength: 0) }
         Rectangle().fill(selected ? yellow : Color.white.opacity(0.65))
           .frame(width: vertical ? 14 : 1, height: vertical ? 1 : 9)
-        Text(label).font(.system(size: 14, weight: .semibold))
+        Group {
+          if let icon = presetSymbol(options[i]) {
+            Image(systemName: icon).font(.system(size: 21))
+          } else {
+            Text(label).font(.system(size: 14, weight: .semibold))
+          }
+        }
           .lineLimit(1).minimumScaleFactor(0.5)
           .frame(width: vertical ? 58 : 72, height: vertical ? 40 : 30)
           .foregroundStyle(selected ? .black : .white)
