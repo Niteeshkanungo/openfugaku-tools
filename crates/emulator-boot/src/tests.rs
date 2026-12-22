@@ -1519,7 +1519,6 @@ fn x20_constructs_the_still_chain_its_mode_dial_and_shutter_reach() {
     // 0x65e4e4, the image combination block). The X20 and X30 share the
     // processor and the 2/3-inch X-Trans II sensor, so they share the chain.
     let x20 = prepare("x20-103", &[]).unwrap();
-    let x30 = prepare("x30-103", &[]).unwrap();
     let nodes = x20.devices_value["nodes"].as_array().unwrap();
     let serving = |address: u64| {
         nodes
@@ -1534,23 +1533,34 @@ fn x20_constructs_the_still_chain_its_mode_dial_and_shutter_reach() {
     };
     assert_eq!(serving(0xfff63118)["model"]["kind"], "jpeg-decoder");
     assert_eq!(serving(0xfff48000)["model"]["kind"], "image-combination");
-    for name in [
-        "image_scaler",
-        "image_combination",
-        "prefilter",
-        "raw_statistics",
-        "still_processor",
-        "jpeg_decoder",
-        "avc_codec",
+    // Each chain node sits at its processor block and raises its interrupt.
+    let resolved = ResolvedConfiguration::bundled("x20-103").unwrap();
+    for (name, block_id) in [
+        ("image_scaler", "image-scaler"),
+        ("image_combination", "image-combination"),
+        ("prefilter", "prefilter"),
+        ("raw_statistics", "raw-statistics"),
+        ("still_processor", "still-processor-0"),
+        ("warp", "warp"),
+        ("jpeg_encoder", "jpeg-encoder"),
+        ("jpeg_decoder", "jpeg-decoder"),
+        ("avc_codec", "avc-codec-control"),
     ] {
-        let x30_name = match name {
-            "prefilter" => "peripheral_30_prefilter",
-            "raw_statistics" => "peripheral_31_raw_statistics",
-            "still_processor" => "peripheral_32_still_processor",
-            "jpeg_decoder" => "peripheral_36_jpeg_decoder",
-            other => other,
-        };
-        assert_eq!(model(&x20, name), model(&x30, x30_name), "{name}");
+        let block = resolved
+            .reference
+            .soc
+            .blocks
+            .iter()
+            .find(|block| block.id == block_id)
+            .unwrap();
+        let line = block
+            .interrupts
+            .iter()
+            .find(|interrupt| interrupt.output == "complete")
+            .unwrap()
+            .line;
+        assert_eq!(model(&x20, name)["irq"]["line"], line, "{name}");
+        assert_eq!(serving(block.base)["name"], name, "{name}");
     }
     assert_eq!(
         model(&x20, "jpeg_encoder")["stream"],
