@@ -293,6 +293,14 @@ impl Device for StillProcessor {
         // (0x12) the firmware writes the RAW back in place and programs the
         // main window as one row of one-byte samples. That output's content
         // is not derivable from register programming, so 0x12 refuses.
+        //
+        // Bit 24 adds an input, not an output: a column correction table at
+        // the DRAM address in 0x70. X20 1.03 fills it just before START, two
+        // rows written sample by sample in the RAW's 12-bit packing
+        // (`0x1167b1c` through `0x722228`), the first from per-column
+        // calibration and the second a constant. Like RAW defect correction,
+        // the column correction is not modeled: the address must lie in DRAM
+        // and the pass is otherwise the same.
         if o == 0x10004 {
             if v & 0x10 != 0 {
                 cx.fail(format!(
@@ -300,11 +308,19 @@ impl Device for StillProcessor {
                 ));
                 return;
             }
-            if !matches!(v, 1 | 3) {
+            let column_table = v & 0x0100_0000 != 0;
+            if !matches!(v & !0x0100_0000, 1 | 3) {
                 cx.fail(format!("unmodeled still processor START {v:#x}"));
                 return;
             }
-            if let Err(e) = self.start(cx, v as u32) {
+            if column_table && physical(self.r[0x10070 / 4] as u64, 1).is_err() {
+                cx.fail(format!(
+                    "still processor START {v:#x}: column table address {:#x} is outside DRAM",
+                    self.r[0x10070 / 4]
+                ));
+                return;
+            }
+            if let Err(e) = self.start(cx, v as u32 & !0x0100_0000) {
                 cx.fail(e);
                 return;
             }

@@ -275,6 +275,33 @@ fn spatial_filter_configuration_is_retained_and_its_gap_still_refuses() {
 }
 
 #[test]
+fn start_bit_24_reads_a_column_table_in_dram_and_runs_the_same_pass() {
+    let (mut plain, mut expected) = raw_writeback();
+    write(&mut plain, &mut expected, 0xfff40004, 3);
+    advance_from_checkpoint(&mut plain, &mut expected, 4);
+
+    let (mut d, mut h) = raw_writeback();
+    let mut cx = h.cx();
+    d.write(&mut cx, 0xfff40004, 4, 0x0100_0003);
+    assert_eq!(
+        cx.refusal(),
+        Some("still processor START 0x1000003: column table address 0x0 is outside DRAM")
+    );
+    assert!(d.next_deadline(0).is_none());
+    write(&mut d, &mut h, 0xfff40070, 0x4000_a000);
+    write(&mut d, &mut h, 0xfff40004, 0x0100_0003);
+    advance_from_checkpoint(&mut d, &mut h, 4);
+    assert_eq!(h.ram, expected.ram);
+    assert_eq!(h.irqs, expected.irqs);
+    let mut cx = h.cx();
+    d.write(&mut cx, 0xfff40004, 4, 0x0100_0005);
+    assert_eq!(
+        cx.refusal(),
+        Some("unmodeled still processor START 0x1000005")
+    );
+}
+
+#[test]
 fn start_bit_4_output_refuses_before_any_effect() {
     let (mut d, mut h) = raw_writeback();
     let mut cx = h.cx();
