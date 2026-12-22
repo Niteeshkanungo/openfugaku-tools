@@ -1123,7 +1123,8 @@
               "channels": "image_outputs",
               "frames": "live_image",
               "irq": 44,
-              "routes": "imaging_routes"
+              "routes": "imaging_routes",
+              "memory_outputs": "memory_outputs"
             }
           },
           {
@@ -1148,7 +1149,8 @@
               "channels": "image_outputs",
               "frames": "live_image",
               "irq": 45,
-              "routes": "imaging_routes"
+              "routes": "imaging_routes",
+              "memory_outputs": "memory_outputs"
             }
           },
           {
@@ -1900,7 +1902,9 @@
               "readback_irq": {
                 "core": 0,
                 "line": 38
-              }
+              },
+              "memory_outputs": "memory_outputs",
+              "parameters": "capture_18_parameters"
             }
           },
           {
@@ -2094,6 +2098,245 @@
             "model": {
               "kind": "formatter"
             }
+          },
+          {
+            "boot_entries": [
+              "rom",
+              "loader"
+            ],
+            "dependencies": [
+              "irq0",
+              "irq1"
+            ],
+            "name": "image_scaler",
+            "windows": [
+              {
+                "base": 4294209536,
+                "size": 132
+              }
+            ],
+            "model": {
+              "kind": "scaler",
+              "irq": {
+                "core": 0,
+                "line": 67
+              }
+            }
+          },
+          {
+            "boot_entries": [
+              "rom",
+              "loader"
+            ],
+            "dependencies": [
+              "irq0",
+              "irq1"
+            ],
+            "name": "image_combination",
+            "windows": [
+              {
+                "base": 4294213632,
+                "size": 1280
+              }
+            ],
+            "model": {
+              "kind": "image-combination",
+              "irq": {
+                "core": 0,
+                "line": 68
+              }
+            }
+          },
+          {
+            "boot_entries": [
+              "rom",
+              "loader"
+            ],
+            "dependencies": [],
+            "name": "prefilter",
+            "windows": [
+              {
+                "base": 4294025216,
+                "size": 560
+              }
+            ],
+            "model": {
+              "kind": "prefilter",
+              "irq": {
+                "core": 0,
+                "line": 49
+              }
+            }
+          },
+          {
+            "boot_entries": [
+              "rom",
+              "loader"
+            ],
+            "dependencies": [],
+            "name": "raw_statistics",
+            "windows": [
+              {
+                "base": 4294033408,
+                "size": 4096
+              }
+            ],
+            "model": {
+              "kind": "raw-statistics",
+              "irq": {
+                "core": 0,
+                "line": 50
+              }
+            }
+          },
+          {
+            "boot_entries": [
+              "rom",
+              "loader"
+            ],
+            "dependencies": [],
+            "name": "still_processor",
+            "windows": [
+              {
+                "base": 4294115328,
+                "size": 56
+              },
+              {
+                "base": 4294115508,
+                "size": 72
+              },
+              {
+                "base": 4294115584,
+                "size": 4096
+              },
+              {
+                "base": 4294120448,
+                "size": 14336
+              },
+              {
+                "base": 4294148096,
+                "size": 96
+              },
+              {
+                "base": 4294180864,
+                "size": 256
+              },
+              {
+                "base": 4294184960,
+                "size": 4096
+              },
+              {
+                "base": 4294197248,
+                "size": 8320
+              },
+              {
+                "base": 4294205584,
+                "size": 112
+              }
+            ],
+            "model": {
+              "kind": "still-processor",
+              "irq": {
+                "core": 0,
+                "line": 61
+              }
+            }
+          },
+          {
+            "boot_entries": [
+              "rom",
+              "loader"
+            ],
+            "dependencies": [],
+            "name": "warp",
+            "windows": [
+              {
+                "base": 4294332416,
+                "size": 332
+              }
+            ],
+            "model": {
+              "kind": "warp",
+              "irq": {
+                "core": 0,
+                "line": 74
+              },
+              "stream": "still_stream"
+            }
+          },
+          {
+            "boot_entries": [
+              "rom",
+              "loader"
+            ],
+            "dependencies": [],
+            "name": "jpeg_encoder",
+            "windows": [
+              {
+                "base": 4294320128,
+                "size": 300
+              }
+            ],
+            "model": {
+              "kind": "jpeg-encoder",
+              "irq": {
+                "core": 0,
+                "line": 77
+              },
+              "stream": "still_stream"
+            }
+          },
+          {
+            "boot_entries": [
+              "rom",
+              "loader"
+            ],
+            "dependencies": [],
+            "name": "jpeg_decoder",
+            "windows": [
+              {
+                "base": 4294324224,
+                "size": 300
+              }
+            ],
+            "model": {
+              "kind": "jpeg-decoder",
+              "irq": {
+                "core": 0,
+                "line": 76
+              }
+            }
+          },
+          {
+            "boot_entries": [
+              "rom",
+              "loader"
+            ],
+            "dependencies": [
+              "irq0",
+              "irq1"
+            ],
+            "name": "avc_codec",
+            "windows": [
+              {
+                "base": 4294312960,
+                "size": 256
+              },
+              {
+                "base": 4294314752,
+                "size": 1280
+              }
+            ],
+            "model": {
+              "kind": "avc-codec",
+              "options": {
+                "backend": "software"
+              },
+              "irq": {
+                "core": 0,
+                "line": 75
+              }
+            }
           }
         ],
         "schema": 1,
@@ -2109,7 +2352,9 @@
           "release": "software-pulse",
           "usb_cable": {
             "logic-level": false
-          }
+          },
+          "memory_outputs": "memory-outputs",
+          "still_stream": "stream"
         }
       },
       "native_device_inputs": {
@@ -2279,7 +2524,44 @@
           "sensor_period_ticks": null,
           "raw_dma_ticks": 1000,
           "readback_ticks": 750000,
-          "cfa": null
+          "cfa": [
+            1,
+            2,
+            1,
+            1,
+            0,
+            1,
+            0,
+            1,
+            0,
+            2,
+            1,
+            2,
+            1,
+            2,
+            1,
+            1,
+            0,
+            1,
+            1,
+            0,
+            1,
+            1,
+            2,
+            1,
+            2,
+            1,
+            2,
+            0,
+            1,
+            0,
+            1,
+            0,
+            1,
+            1,
+            2,
+            1
+          ]
         },
         "peripheral_16_inputauxiliarycontrol": {
           "kind": "block11000",
@@ -2470,6 +2752,86 @@
           "kind": "window-analysis",
           "arithmetic": "y16_gradients_and_local_tracking",
           "ticks_per_window": 1000
+        },
+        "image_scaler": {
+          "kind": "scaler",
+          "completion_ticks": 2
+        },
+        "image_combination": {
+          "kind": "image-combination",
+          "reset_ticks": 16,
+          "arithmetic": "packed_image_unmeasured",
+          "clock": {
+            "kind": "throughput",
+            "bytes_per_tick": 256
+          }
+        },
+        "prefilter": {
+          "kind": "prefilter",
+          "completion_ticks": 1000,
+          "reset_ticks": 16
+        },
+        "raw_statistics": {
+          "kind": "raw-statistics",
+          "completion_ticks": 1000,
+          "reset_ticks": 16
+        },
+        "still_processor": {
+          "kind": "still-processor",
+          "completion_ticks": 1000,
+          "cfa": [
+            1,
+            2,
+            1,
+            1,
+            0,
+            1,
+            0,
+            1,
+            0,
+            2,
+            1,
+            2,
+            1,
+            2,
+            1,
+            1,
+            0,
+            1,
+            1,
+            0,
+            1,
+            1,
+            2,
+            1,
+            2,
+            1,
+            2,
+            0,
+            1,
+            0,
+            1,
+            0,
+            1,
+            1,
+            2,
+            1
+          ]
+        },
+        "warp": {
+          "kind": "warp",
+          "completion_ticks": 1000,
+          "stop_ticks": 16
+        },
+        "jpeg_encoder": {
+          "kind": "jpeg-encoder",
+          "completion_ticks": 1000,
+          "reset_ticks": 2
+        },
+        "jpeg_decoder": {
+          "kind": "jpeg-decoder",
+          "completion_ticks": 1000,
+          "reset_ticks": 2
         }
       },
       "mcu": {
@@ -2735,6 +3097,8 @@
           "kernelinterrupts",
           "nandcontroller",
           "fujidecompressor",
+          "imagescaler",
+          "imagecombination",
           "loadermemorydma",
           "usbcontrol",
           "powerdevices",
@@ -2757,7 +3121,15 @@
           "graphicsaccelerator",
           "displayscanout",
           "displaytiming",
-          "displayformatter"
+          "displayformatter",
+          "prefilter",
+          "rawstatistics",
+          "stillisp",
+          "imagewarp",
+          "jpegencoder",
+          "rawreadback",
+          "jpegdecoder",
+          "avccodec"
         ],
         "construction_order": [
           "windowanalysis",
@@ -2765,6 +3137,8 @@
           "kernelinterrupts",
           "nandcontroller",
           "fujidecompressor",
+          "imagescaler",
+          "imagecombination",
           "loadermemorydma",
           "powerdevices",
           "usbcontrol",
@@ -2787,7 +3161,15 @@
           "graphicsaccelerator",
           "displayscanout",
           "displaytiming",
-          "displayformatter"
+          "displayformatter",
+          "prefilter",
+          "rawstatistics",
+          "stillisp",
+          "imagewarp",
+          "jpegencoder",
+          "rawreadback",
+          "jpegdecoder",
+          "avccodec"
         ],
         "devices": [
           {
@@ -2813,6 +3195,16 @@
           {
             "kind": "FujiDecompressor",
             "name": "fujidecompressor",
+            "refs": {}
+          },
+          {
+            "kind": "ImageScaler",
+            "name": "imagescaler",
+            "refs": {}
+          },
+          {
+            "kind": "ImageCombination",
+            "name": "imagecombination",
             "refs": {}
           },
           {
@@ -2940,6 +3332,52 @@
             "kind": "DisplayFormatter",
             "name": "displayformatter",
             "refs": {}
+          },
+          {
+            "kind": "PrefilterControl",
+            "name": "prefilter",
+            "refs": {}
+          },
+          {
+            "kind": "RawStatisticsControl",
+            "name": "rawstatistics",
+            "refs": {}
+          },
+          {
+            "kind": "StillProcessor",
+            "name": "stillisp",
+            "refs": {}
+          },
+          {
+            "kind": "ImageWarpControl",
+            "name": "imagewarp",
+            "refs": {}
+          },
+          {
+            "kind": "ApproximateJPEGEncodeControl",
+            "name": "jpegencoder",
+            "refs": {
+              "stream_source": "imagewarp"
+            }
+          },
+          {
+            "kind": "MemoryReadback",
+            "name": "rawreadback",
+            "refs": {
+              "image_output": "imageworkcontrol",
+              "input_controller": "inputprocessingcontrol",
+              "parameters": "imageparametercontrol"
+            }
+          },
+          {
+            "kind": "JPEGDecodeControl",
+            "name": "jpegdecoder",
+            "refs": {}
+          },
+          {
+            "kind": "AvcCodecControl",
+            "name": "avccodec",
+            "refs": {}
           }
         ]
       },
@@ -2969,6 +3407,113 @@
             "width": 2496
           },
           "statistics_pixels_per_tick": 64
+        },
+        "sensor_capture": {
+          "cfa_origin": [
+            96,
+            120
+          ],
+          "dma_ticks": 1000,
+          "height": 3132,
+          "period_ticks": 1200000,
+          "width": 4224
+        },
+        "capture_color": {
+          "basis": "Declared catalog input.",
+          "black": 256,
+          "full_scale": 4095,
+          "initial_rgb": [
+            128,
+            128,
+            128
+          ],
+          "processing_cfa": [
+            1,
+            2,
+            1,
+            1,
+            0,
+            1,
+            0,
+            1,
+            0,
+            2,
+            1,
+            2,
+            1,
+            2,
+            1,
+            1,
+            0,
+            1,
+            1,
+            0,
+            1,
+            1,
+            2,
+            1,
+            2,
+            1,
+            2,
+            0,
+            1,
+            0,
+            1,
+            0,
+            1,
+            1,
+            2,
+            1
+          ],
+          "reference_white": [
+            527,
+            302,
+            584
+          ],
+          "sensor_cfa": [
+            1,
+            2,
+            1,
+            1,
+            0,
+            1,
+            0,
+            1,
+            0,
+            2,
+            1,
+            2,
+            1,
+            2,
+            1,
+            1,
+            0,
+            1,
+            1,
+            0,
+            1,
+            1,
+            2,
+            1,
+            2,
+            1,
+            2,
+            0,
+            1,
+            0,
+            1,
+            0,
+            1,
+            1,
+            2,
+            1
+          ],
+          "sensor_image_area": [
+            96,
+            120,
+            4032,
+            3012
+          ]
         }
       },
       "lens_notes": "X20 1.03 C0/4 three-byte SPI2 writes; focus GPIO0.0 from75a814/72ec10 and831844[2c]. ISR map8319dc through7d04f8 maps logical0f to physical14 and logical13 (76358c) to physical17. Reuse the three-byte controller with explicit unmeasured 32:1 motion scale, home position and virtual clocks.",

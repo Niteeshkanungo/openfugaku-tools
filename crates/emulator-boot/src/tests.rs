@@ -1513,6 +1513,56 @@ fn exr2_x_trans_bodies_declare_the_avc_codec() {
 }
 
 #[test]
+fn x20_constructs_the_still_chain_its_mode_dial_and_shutter_reach() {
+    // X20 1.03: a mode-dial change writes 0xfff63118 (PC 0x652688, the JPEG
+    // decoder's channel reset) and selecting Adv. reads 0xfff48000 (PC
+    // 0x65e4e4, the image combination block). The X20 and X30 share the
+    // processor and the 2/3-inch X-Trans II sensor, so they share the chain.
+    let x20 = prepare("x20-103", &[]).unwrap();
+    let x30 = prepare("x30-103", &[]).unwrap();
+    let nodes = x20.devices_value["nodes"].as_array().unwrap();
+    let serving = |address: u64| {
+        nodes
+            .iter()
+            .find(|node| {
+                node["windows"].as_array().unwrap().iter().any(|window| {
+                    let base = window["base"].as_u64().unwrap();
+                    base <= address && address < base + window["size"].as_u64().unwrap()
+                })
+            })
+            .unwrap_or_else(|| panic!("no X20 node serves {address:#x}"))
+    };
+    assert_eq!(serving(0xfff63118)["model"]["kind"], "jpeg-decoder");
+    assert_eq!(serving(0xfff48000)["model"]["kind"], "image-combination");
+    for name in [
+        "image_scaler",
+        "image_combination",
+        "prefilter",
+        "raw_statistics",
+        "still_processor",
+        "jpeg_decoder",
+        "avc_codec",
+    ] {
+        let x30_name = match name {
+            "prefilter" => "peripheral_30_prefilter",
+            "raw_statistics" => "peripheral_31_raw_statistics",
+            "still_processor" => "peripheral_32_still_processor",
+            "jpeg_decoder" => "peripheral_36_jpeg_decoder",
+            other => other,
+        };
+        assert_eq!(model(&x20, name), model(&x30, x30_name), "{name}");
+    }
+    assert_eq!(
+        model(&x20, "jpeg_encoder")["stream"],
+        model(&x20, "warp")["stream"]
+    );
+    assert_eq!(
+        model(&x20, "still_processor")["options"]["cfa"],
+        model(&x20, "peripheral_15_image_input")["options"]["cfa"]
+    );
+}
+
+#[test]
 fn exr2_interchangeable_lens_bodies_declare_the_xe2s_x_mount_lens() {
     let xe2s = prepare("xe2s-111", &[]).unwrap();
     for firmware in ["xe2-411", "xt10-131"] {
