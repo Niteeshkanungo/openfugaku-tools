@@ -14,13 +14,27 @@ struct BlackMagicRecordView<Switcher: View>: View {
   @ObservedObject var frameBuffer: LiveFrameBuffer
   @Binding var clean: Bool
   @ViewBuilder let switcher: () -> Switcher
-  @State private var showMarks = false
+  private enum Panel: Equatable {
+    case monitor, focus, magnification, property(UInt16)
+  }
+  @State private var panel: Panel?
+  @State private var assist: MonitorAssistTool = .zebra
+  @State private var magnification = 1
+  private var showMarks: Bool { panel == .focus }
+  private var selected: UInt16? {
+    guard case let .property(code) = panel else { return nil }
+    return code
+  }
   @State private var marks: [Int: FocusPoint] = [:]
   @State private var grid = false
   @State private var guides = false
-  @State private var selected: UInt16?
   @State private var previous: MonitorAssistPolicy?
-  @State private var assists = MonitorAssistPolicy()
+  @State private var assists: MonitorAssistPolicy = {
+    var policy = MonitorAssistPolicy()
+    policy.image.zebraSpec.highlightIRE = 85
+    policy.image.zebraSpec.midtoneEnabled = false
+    return policy
+  }()
   @State private var photo = false
 
   private let yellow = Color.openCineYellow
@@ -61,8 +75,8 @@ struct BlackMagicRecordView<Switcher: View>: View {
         } else if !clean && screen.canShoot {
           values(wide: false).frame(width: width, height: 52)
             .position(x: width / 2, y: safe.top + 55)
-          let room = max(186, height - top - h - safe.bottom)
-          portrait(compact: room < 254).frame(height: room)
+          let room = max(208, height - top - h - safe.bottom)
+          portrait(compact: room < 270).frame(height: room)
             .position(x: width / 2, y: height - safe.bottom - room / 2)
         }
         if !screen.canShoot {
@@ -82,8 +96,12 @@ struct BlackMagicRecordView<Switcher: View>: View {
     .monospacedDigit()
     .statusBarHidden()
     .persistentSystemOverlays(.hidden)
-    .onChange(of: policy, initial: true) { _, value in
-      if previous == nil { previous = frameBuffer.policy }
+    .onAppear {
+      previous = frameBuffer.policy
+      frameBuffer.policy = policy
+    }
+    .onChange(of: policy) { _, value in
+      guard previous != nil else { return }
       frameBuffer.policy = value
     }
     .onChange(of: screen.isRecording, initial: true) { _, rolling in
@@ -93,7 +111,7 @@ struct BlackMagicRecordView<Switcher: View>: View {
     .onChange(of: screen.focusColumns) { _, _ in marks.removeAll() }
     .onChange(of: screen.focusRows) { _, _ in marks.removeAll() }
     .onChange(of: screen.canShoot) { _, ready in
-      if !ready { clean = false; selected = nil; showMarks = false; marks.removeAll() }
+      if !ready { clean = false; panel = nil; magnification = 1; marks.removeAll() }
     }
     .onDisappear {
       if let previous { frameBuffer.policy = previous }
@@ -122,8 +140,23 @@ struct BlackMagicRecordView<Switcher: View>: View {
     GeometryReader { proxy in
       let cols = max(1, Int(screen.focusColumns))
       let rows = max(1, Int(screen.focusRows))
+      let zoom = clean ? 1 : CGFloat(magnification)
+      let size = proxy.size
+      let transform = CGAffineTransform(translationX: size.width / 2, y: size.height / 2)
+        .scaledBy(x: zoom, y: zoom)
+        .translatedBy(x: -size.width / 2, y: -size.height / 2)
+      let location: (FocusPoint) -> CGPoint = { point in
+        CGPoint(x: (CGFloat(point.column) - 0.5) * size.width / CGFloat(cols),
+                y: (CGFloat(point.row) - 0.5) * size.height / CGFloat(rows)).applying(transform)
+      }
       RecordLivePicture(frameBuffer: frameBuffer)
+        .scaleEffect(zoom)
+        .clipped()
         .overlay {
+          if zoom > 1 {
+            Text("PREVIEW \(magnification)×").font(.caption.bold()).padding(5)
+              .background(.black.opacity(0.75)).offset(y: -55)
+          }
           if !clean {
             if grid {
               Path { path in
@@ -144,8 +177,7 @@ struct BlackMagicRecordView<Switcher: View>: View {
                 if let point = marks[number] {
                   Text(String(number)).font(.caption.bold()).foregroundStyle(.black)
                     .frame(width: 21, height: 21).background(markColor(number), in: Circle())
-                    .position(x: (CGFloat(point.column) - 0.5) * proxy.size.width / CGFloat(cols),
-                              y: (CGFloat(point.row) - 0.5) * proxy.size.height / CGFloat(rows))
+                    .position(location(point))
                 }
               }
             }
@@ -153,10 +185,10 @@ struct BlackMagicRecordView<Switcher: View>: View {
           if let point = screen.focusPoint, !clean {
             RoundedRectangle(cornerRadius: 6).stroke(yellow, lineWidth: 1.5)
               .frame(width: 46, height: 38)
-              .position(x: (CGFloat(point.column) - 0.5) * proxy.size.width / CGFloat(cols),
-                        y: (CGFloat(point.row) - 0.5) * proxy.size.height / CGFloat(rows))
+              .position(location(point))
           }
         }
+        .clipped()
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 20).onEnded { drag in
           let delta = drag.translation
@@ -166,14 +198,16 @@ struct BlackMagicRecordView<Switcher: View>: View {
         })
         .onTapGesture { point in
           if clean { clean = false; return }
-          if selected != nil { selected = nil; return }
+          if panel != nil && !showMarks { panel = nil; return }
           guard frameBuffer.hasFrame, screen.canShoot, screen.focusColumns > 0, screen.focusRows > 0 else { return }
-          let column = min(cols, max(1, Int(point.x / proxy.size.width * CGFloat(cols)) + 1))
-          let row = min(rows, max(1, Int(point.y / proxy.size.height * CGFloat(rows)) + 1))
+          let source = point.applying(transform.inverted())
+          let column = min(cols, max(1, Int(source.x / size.width * CGFloat(cols)) + 1))
+          let row = min(rows, max(1, Int(source.y / size.height * CGFloat(rows)) + 1))
           session.record(.command(.focus(column: UInt8(column), row: UInt8(row))))
         }
         .accessibilityElement()
         .accessibilityLabel("Viewfinder")
+        .accessibilityValue("Preview \(Int(zoom))×")
         .accessibilityIdentifier("blackmagic.finder")
     }
   }
@@ -183,15 +217,15 @@ struct BlackMagicRecordView<Switcher: View>: View {
       HStack {
         histogram
         Spacer()
-        if compact { HStack(spacing: 0) { tools } } else { time; Spacer(); statusReadouts }
+        if compact { HStack(spacing: 0) { shortcuts } } else { time; Spacer(); statusReadouts }
       }.padding(.horizontal, 12)
       Spacer(minLength: 0)
       if !compact {
-        HStack(spacing: 12) { tools; focusTool; framing }
+        HStack(spacing: 12) { shortcuts }
         Spacer(minLength: 0)
       }
-      if current != nil || showMarks {
-        adjustment(vertical: false).frame(height: compact ? 48 : 66)
+      if panel != nil {
+        adjustment(vertical: false).frame(height: panel == .monitor ? 88 : compact ? 48 : 66)
         Spacer(minLength: 0)
       }
       HStack {
@@ -216,17 +250,91 @@ struct BlackMagicRecordView<Switcher: View>: View {
       .allowsHitTesting(false)
   }
 
-  @ViewBuilder private var tools: some View {
-    tool(.peaking, $assists.image.peaking)
-    tool(.zebra, $assists.image.zebra)
-    tool(.falseColor, $assists.image.falseColor)
+  @ViewBuilder private var shortcuts: some View {
+    monitorButton
+    focusTool
+    exposure
+    zoomButton
   }
 
-  private func tool(_ tool: MonitorAssistTool, _ enabled: Binding<Bool>) -> some View {
+  private func shortcut(_ target: Panel, _ icon: String, _ label: String) -> some View {
+    Button { panel = panel == target ? nil : target } label: {
+      Image(systemName: icon).font(.title2).frame(width: 44, height: 44)
+        .foregroundStyle(panel == target ? yellow : .white)
+    }.accessibilityLabel(label)
+  }
+
+  private var monitorButton: some View {
+    shortcut(.monitor, "rectangle.on.rectangle", "Monitor tools")
+  }
+
+  private var exposure: some View {
+    shortcut(.property(0x5010), "plusminus.circle", "Exposure compensation")
+      .disabled(!screen.controls.contains { $0.code == 0x5010 && $0.writable })
+  }
+
+  private var zoomButton: some View {
+    shortcut(.magnification, "plus.magnifyingglass", "Preview magnification")
+  }
+
+  private var focusTool: some View {
+    shortcut(.focus, "viewfinder.circle", "Focus marks")
+  }
+
+  private func tool(_ tool: MonitorAssistTool, _ enabled: Bool) -> some View {
+    Button { assist = tool } label: {
+      MonitorAssistToolGlyph(tool: tool, size: 23).frame(width: 42, height: 42)
+        .foregroundStyle(assist == tool ? yellow : .white)
+        .overlay(alignment: .bottom) {
+          if enabled { Circle().fill(yellow).frame(width: 5, height: 5) }
+        }
+    }.accessibilityLabel(tool.title).accessibilityValue(enabled ? "On" : "Off")
+  }
+
+  private func monitorPanel(vertical: Bool) -> some View {
+    let layout = vertical ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+    return layout {
+      layout {
+        tool(.zebra, assists.image.zebra)
+        tool(.peaking, assists.image.peaking)
+        tool(.falseColor, assists.image.falseColor)
+        tool(.grid, grid)
+        tool(.guides, guides)
+      }
+      VStack(spacing: 0) {
+        switch assist {
+        case .zebra:
+          enable($assists.image.zebra)
+          level($assists.image.zebraSpec.highlightIRE, range: 70...100, step: 5)
+        case .peaking:
+          enable($assists.image.peaking)
+          level(Binding(get: { Double(assists.image.peakingSensitivityPercent) },
+                        set: { assists.image.peakingSensitivityPercent = Int($0) }), range: 0...100, step: 1)
+        case .falseColor: enable($assists.image.falseColor)
+        case .grid: enable($grid)
+        case .guides: enable($guides)
+        default: EmptyView()
+        }
+      }.frame(width: vertical ? 100 : 112)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(.black.opacity(0.72))
+  }
+
+  private func enable(_ enabled: Binding<Bool>) -> some View {
     Button { enabled.wrappedValue.toggle() } label: {
-      MonitorAssistToolGlyph(tool: tool, size: 24).frame(width: 46, height: 44)
+      Text(enabled.wrappedValue ? "ON" : "OFF").font(.subheadline.bold())
         .foregroundStyle(enabled.wrappedValue ? yellow : .white)
-    }.accessibilityLabel(tool.title).accessibilityValue(enabled.wrappedValue ? "On" : "Off")
+        .frame(width: 80, height: 38).background(.white.opacity(0.14), in: Capsule())
+    }.accessibilityLabel("Toggle " + assist.title)
+  }
+
+  private func level(_ value: Binding<Double>, range: ClosedRange<Double>, step: Double) -> some View {
+    VStack(spacing: 0) {
+      Text("\(Int(value.wrappedValue))%").font(.caption.bold())
+      Slider(value: value, in: range, step: step).tint(yellow)
+        .accessibilityLabel(assist.title + " level")
+    }
   }
 
   private var menu: some View {
@@ -296,8 +404,7 @@ struct BlackMagicRecordView<Switcher: View>: View {
         }
         let active = selected == control.code
         Button {
-          showMarks = false
-          selected = active ? nil : control.code
+          panel = active ? nil : .property(control.code)
         } label: {
           readout(control.label == "Aperture" ? "IRIS" : control.label.uppercased(), control.value, active: active)
         }
@@ -325,7 +432,7 @@ struct BlackMagicRecordView<Switcher: View>: View {
   }
 
   private var landscape: some View {
-    let open = current != nil || showMarks
+    let open = panel != nil
     return ZStack(alignment: .trailing) {
       VStack(spacing: 0) {
         values(wide: true).padding(.top, 6).padding(.bottom, 8)
@@ -345,17 +452,17 @@ struct BlackMagicRecordView<Switcher: View>: View {
     HStack(spacing: 0) {
       VStack(spacing: 0) {
         if screen.canShoot {
-          framing
+          monitorButton
           Spacer(minLength: 0)
           focusTool
           Spacer(minLength: 0)
-          tool(.zebra, $assists.image.zebra)
+          exposure
           Spacer(minLength: 0)
           shutter
           Spacer(minLength: 0)
-          tool(.peaking, $assists.image.peaking)
+          zoomButton
           Spacer(minLength: 0)
-          tool(.falseColor, $assists.image.falseColor)
+          menu
           Spacer(minLength: 0)
           mode
         }
@@ -384,44 +491,22 @@ struct BlackMagicRecordView<Switcher: View>: View {
     }.disabled(screen.isRecording).opacity(screen.isRecording ? 0.35 : 0.88)
   }
 
-  private var framing: some View {
-    Menu {
-      Toggle("Grid", isOn: $grid)
-      Toggle("16:9", isOn: $guides)
-      Toggle("Zebra", isOn: $assists.image.zebra)
-      ForEach([70, 80, 90, 95, 100], id: \.self) { ire in
-        Button("Zebra \(ire) IRE") {
-          assists.image.zebraSpec.highlightIRE = Double(ire)
-          assists.image.zebraSpec.midtoneEnabled = false
-          assists.image.zebra = true
-        }
-      }
-      Button("Clean") { clean = true }
-      if screen.canStop {
-        Button("Disconnect", role: .destructive) { session.record(.stop) }.disabled(screen.isRecording)
-      }
-    } label: {
-      Image(systemName: "viewfinder").font(.title2).frame(width: 44, height: 44)
-        .foregroundStyle(grid || guides ? yellow : .white)
-    }.accessibilityLabel("Frame guides")
-  }
-
-  private var focusTool: some View {
-    Button {
-      selected = nil
-      showMarks.toggle()
-    } label: {
-      Image(systemName: "viewfinder.circle").font(.title2).frame(width: 44, height: 44)
-        .foregroundStyle(showMarks ? yellow : .white)
-    }.accessibilityLabel("Focus marks")
-  }
-
   private func markColor(_ number: Int) -> Color {
     number == 1 ? yellow : number == 2 ? .cyan : .pink
   }
 
   @ViewBuilder private func adjustment(vertical: Bool) -> some View {
-    if showMarks {
+    if panel == .monitor {
+      monitorPanel(vertical: vertical)
+    } else if panel == .magnification {
+      let layout = vertical ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+      layout {
+        ForEach([1, 2, 4], id: \.self) { factor in
+          Button("\(factor)×") { magnification = factor }
+            .frame(width: 44, height: 44).foregroundStyle(factor == magnification ? yellow : .white)
+        }
+      }.frame(maxWidth: .infinity, maxHeight: .infinity).background(.black.opacity(0.6))
+    } else if showMarks {
       let layout = vertical ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
       layout {
         ForEach(1...3, id: \.self) { number in
