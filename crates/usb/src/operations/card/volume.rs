@@ -72,7 +72,7 @@ impl<'a> Volume<'a> {
         )
         .await?;
         let backend = match &capability.mechanism {
-            Mechanism::StockSdk(p) => Backend::Sdk(sdk::prepare(host, p).await?),
+            Mechanism::StockSdk(p) => Backend::Sdk(sdk::prepare(host, p, None, true).await?),
             Mechanism::Mailbox {
                 search_address,
                 search_bytes,

@@ -51,7 +51,9 @@ pub trait BufferIo: Send {
     ) -> crate::emulator::EndpointFuture<'a, Result<Vec<u8>>>;
 }
 
+mod copy;
 mod mailbox;
+pub use copy::{CopyProfile, CopyReceipt, Heap, UploadCells};
 /// A client-owned service entered through a temporarily borrowed query slot.
 #[derive(Clone, Copy, Debug)]
 pub struct QueryTrigger {
@@ -121,8 +123,36 @@ pub enum Request {
         path: String,
         size: u32,
     },
+    /// Whole files, each with the most bytes it may have, in as few transfers as they fit.
+    ReadMany {
+        files: Vec<(String, u32)>,
+    },
+    /// Whole files, each read back from the card and compared; any failure stops.
+    WriteMany {
+        files: Vec<(String, Vec<u8>)>,
+    },
+    /// Single files by exact name, in order; a missing one counts as deleted. Stops at
+    /// the first one the camera refuses. All that went are looked for once more.
+    DeleteMany {
+        paths: Vec<String>,
+    },
+}
+/// One file of `Request::ReadMany`; the stock status when the camera refused it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BatchFile {
+    Bytes(Vec<u8>),
+    NotOpened(u32),
+    NotRead(u32),
+    /// Larger than its limit or than the buffer.
+    TooLarge,
 }
 pub enum Response {
+    Files(Vec<BatchFile>),
+    /// The first `gone` paths are off the card; the stock status of the next one, if any.
+    Deleted {
+        gone: usize,
+        refused: Option<u32>,
+    },
     Entries(Vec<Entry>),
     Bytes(Vec<u8>),
     Done,
@@ -146,6 +176,9 @@ fn validate_request(request: &Request) -> Result<()> {
         | Request::WriteAt { path: p, .. }
         | Request::Create { path: p }
         | Request::Shrink { path: p, .. } => path(p, false),
+        Request::ReadMany { files } => files.iter().try_for_each(|(p, _)| path(p, false)),
+        Request::WriteMany { files } => files.iter().try_for_each(|(p, _)| path(p, false)),
+        Request::DeleteMany { paths } => paths.iter().try_for_each(|p| path(p, false)),
     }?;
     match request {
         Request::Read {
@@ -322,6 +355,72 @@ pub async fn execute(
     capability: &FirmwareCard,
     request: Request,
 ) -> Result<Response> {
+    run(session, limits, capability, None, request)
+        .await
+        .map(|(response, _)| response)
+}
+
+/// `execute` for one file through a large heap buffer and the stock bulk pipes.
+/// Listing and deleting use the plain buffer and gain from the held query slot.
+pub async fn execute_copy(
+    session: &mut Session,
+    limits: DebugMemoryLimits,
+    capability: &FirmwareCard,
+    copy: &CopyProfile,
+    request: Request,
+) -> Result<(Response, CopyReceipt)> {
+    copy.validate(capability)?;
+    require(
+        matches!(
+            request,
+            Request::Read { .. }
+                | Request::Write { .. }
+                | Request::ReadMany { .. }
+                | Request::WriteMany { .. }
+                | Request::List { .. }
+                | Request::ReadDirectory { .. }
+                | Request::Delete { .. }
+                | Request::DeleteMany { .. }
+        ),
+        "A copy moves whole files, lists or deletes",
+    )?;
+    run(session, limits, capability, Some(copy), request).await
+}
+
+/// Proves code hashes once per connection.
+async fn check_code(
+    session: &mut Session,
+    limits: DebugMemoryLimits,
+    checks: &[fujimod_catalog_card::CodeCheck],
+) -> Result<()> {
+    let mut host = Host {
+        session,
+        limits,
+        io: None,
+    };
+    for c in checks {
+        let bytes = host
+            .read(
+                c.address.try_into().map_err(|_| Error::AddressOverflow)?,
+                c.size.try_into().map_err(|_| Error::InvalidLength)?,
+            )
+            .await?;
+        require(
+            format!("{:x}", Sha256::digest(bytes)) == c.sha256,
+            "Stock card instructions differ",
+        )?;
+    }
+    Ok(())
+}
+
+async fn run(
+    session: &mut Session,
+    limits: DebugMemoryLimits,
+    capability: &FirmwareCard,
+    copy: Option<&CopyProfile>,
+    request: Request,
+) -> Result<(Response, CopyReceipt)> {
+    let began = Instant::now();
     capability.validate().map_err(fail)?;
     require(
         capability.schema == 1 && capability.schema_uri == fujimod_catalog_card::SCHEMA_URI,
@@ -357,25 +456,21 @@ pub async fn execute(
                     == capability.internal_version,
             "Card capability identifies another firmware",
         )?;
-        let mut host = Host {
-            session: &mut *session,
-            limits,
-            io: None,
-        };
-        for c in &capability.code_checks {
-            let bytes = host
-                .read(
-                    c.address.try_into().map_err(|_| Error::AddressOverflow)?,
-                    c.size.try_into().map_err(|_| Error::InvalidLength)?,
-                )
-                .await?;
-            require(
-                format!("{:x}", Sha256::digest(bytes)) == c.sha256,
-                "Stock card instructions differ",
-            )?;
-        }
+        check_code(session, limits, &capability.code_checks).await?;
         session.set_card_verified(Some(digest));
+        session.set_copy_verified(None);
     }
+    if let Some(copy) = copy {
+        let digest: [u8; 32] = Sha256::digest(
+            serde_json::to_vec(copy).map_err(|e| fail(format!("Copy profile: {e}")))?,
+        )
+        .into();
+        if session.copy_verified() != Some(digest) {
+            check_code(session, limits, &copy.code_checks).await?;
+            session.set_copy_verified(Some(digest));
+        }
+    }
+    let mut receipt = CopyReceipt::default();
     let host = Host {
         session: &mut *session,
         limits,
@@ -398,21 +493,23 @@ pub async fn execute(
             )
             .await
         }
-        Mechanism::StockSdk(profile) => sdk::execute(host, profile, request).await,
+        Mechanism::StockSdk(profile) => {
+            sdk::execute(host, profile, copy, request, &mut receipt).await
+        }
     };
     // The known-size hint makes the SDK path stop at that size; the mailbox path reads
     // through EOF, so a file of another size is refused there.
     let result = result.and_then(|response| match (&response, expected_read) {
-        (Response::Bytes(data), Some(n)) if data.len() != n => Err(fail(format!(
-            "File has {} bytes, expected {n}",
-            data.len()
-        ))),
+        (Response::Bytes(data), Some(n)) if data.len() != n => {
+            Err(fail(format!("File has {} bytes, expected {n}", data.len())))
+        }
         _ => Ok(response),
     });
     if result.is_err() {
         session.set_card_verified(None);
     }
-    result
+    receipt.total_us = began.elapsed().as_micros() as u64;
+    result.map(|response| (response, receipt))
 }
 
 fn decode_entries(raw: &[u8]) -> Result<Vec<Entry>> {

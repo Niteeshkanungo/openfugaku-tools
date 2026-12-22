@@ -18,6 +18,9 @@ const STATUS: u32 = 0x5000;
 const VALUE: u32 = 0x5100;
 const ERROR: u32 = 0x5200;
 const BASE: u32 = 0x10004;
+const HEAP_TOP: u32 = 0x6500;
+const HEAP: u32 = 0x100000;
+const UPLOAD: u32 = 0x6600;
 
 #[derive(Default)]
 struct Camera {
@@ -36,8 +39,137 @@ struct Camera {
     cache_calls: usize,
     reject_update: bool,
     mailbox_operations: Vec<u32>,
+    /// Bytes a WriteData envelope announced for the next bulk-out transfer.
+    data_out: Option<usize>,
+    upload_at: u32,
+    heap_block: Option<u32>,
+    exchanges: usize,
+    /// The X-T4 answers a read at the end of a file with an error, not with zero bytes.
+    eof_error: bool,
+    /// The stock heap with another task at work in it, instead of the plain model.
+    busy_heap: Option<BusyHeap>,
+    /// Completions seen half written; counts them.
+    half_written: Option<usize>,
+    /// Words the camera writes right after they are read.
+    after_read: Vec<(u32, u32)>,
+}
+/// The stock allocator's bookkeeping (dlmalloc as in newlib): size words, previous-size
+/// words, merging, splitting, trimming. A header inside a merged chunk stays behind, as
+/// in the camera. Another task allocates and frees whenever the Mac sends something.
+struct BusyHeap {
+    chunks: Vec<(u32, u32, bool)>,
+    top: u32,
+    end: u32,
+    seed: u64,
+    theirs: Vec<u32>,
+    ours: Option<u32>,
+    quiet: bool,
+}
+impl BusyHeap {
+    fn new(camera: &mut Camera, seed: u64) -> Self {
+        let mut heap = Self {
+            chunks: vec![],
+            top: HEAP,
+            end: HEAP + 0x1000,
+            seed,
+            theirs: vec![],
+            ours: None,
+            quiet: false,
+        };
+        heap.set_top(camera, HEAP);
+        for bytes in [600, 40, 200] {
+            heap.malloc(camera, bytes);
+        }
+        heap
+    }
+    fn random(&mut self, below: u64) -> u64 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        self.seed % below
+    }
+    fn set_top(&mut self, camera: &mut Camera, at: u32) {
+        self.top = at;
+        camera.put(HEAP_TOP, at);
+        camera.put(at + 4, (self.end - at) | 1);
+    }
+    fn malloc(&mut self, camera: &mut Camera, bytes: u32) -> u32 {
+        let size = ((bytes + 11) & !7).max(16);
+        if let Some(i) = self.chunks.iter().position(|c| !c.2 && c.1 >= size) {
+            let (at, whole, _) = self.chunks[i];
+            if whole - size >= 16 {
+                self.chunks[i] = (at, size, true);
+                self.chunks.insert(i + 1, (at + size, whole - size, false));
+                camera.put(at + 4, size | 1);
+                camera.put(at + size + 4, (whole - size) | 1);
+                camera.put(at + whole, whole - size);
+            } else {
+                self.chunks[i].2 = true;
+                let next = camera.word(at + whole + 4);
+                camera.put(at + whole + 4, next | 1);
+            }
+            return at + 8;
+        }
+        let at = self.top;
+        if self.end - at < size + 16 {
+            self.end = (at + size + 16).next_multiple_of(0x1000);
+        }
+        self.chunks.push((at, size, true));
+        camera.put(at + 4, size | 1);
+        self.set_top(camera, at + size);
+        at + 8
+    }
+    fn free(&mut self, camera: &mut Camera, block: u32) {
+        let i = self
+            .chunks
+            .iter()
+            .position(|c| c.0 + 8 == block && c.2)
+            .expect("free of a block that is not one");
+        let (mut at, mut size, _) = self.chunks.remove(i);
+        let mut i = i;
+        if i > 0 && !self.chunks[i - 1].2 {
+            i -= 1;
+            let (before, more, _) = self.chunks.remove(i);
+            (at, size) = (before, size + more);
+        }
+        if at + size == self.top {
+            if self.end - at >= 0x2000 {
+                self.end = (at + 16).next_multiple_of(0x1000);
+            }
+            self.set_top(camera, at);
+            return;
+        }
+        if !self.chunks[i].2 {
+            size += self.chunks.remove(i).1;
+        }
+        self.chunks.insert(i, (at, size, false));
+        camera.put(at + 4, size | 1);
+        camera.put(at + size, size);
+        let next = camera.word(at + size + 4);
+        camera.put(at + size + 4, next & !1);
+    }
+    fn others(&mut self, camera: &mut Camera) {
+        if self.quiet || self.random(3) != 0 {
+            return;
+        }
+        if self.theirs.len() < 4 && self.random(2) == 0 {
+            let bytes = [328, 328, 20, 60, 900][self.random(5) as usize];
+            let block = self.malloc(camera, bytes);
+            self.theirs.push(block);
+        } else if !self.theirs.is_empty() {
+            let i = self.random(self.theirs.len() as u64) as usize;
+            let block = self.theirs.swap_remove(i);
+            self.free(camera, block);
+        }
+    }
 }
 impl Camera {
+    fn with_heap<T>(&mut self, work: impl FnOnce(&mut BusyHeap, &mut Self) -> T) -> Option<T> {
+        let mut heap = self.busy_heap.take()?;
+        let out = work(&mut heap, self);
+        self.busy_heap = Some(heap);
+        Some(out)
+    }
     fn read(&self, a: u32, n: usize) -> Vec<u8> {
         (0..n)
             .map(|i| *self.memory.get(&(a + i as u32)).unwrap_or(&0))
@@ -66,6 +198,17 @@ impl Camera {
     fn done(&mut self, status: u32, value: u32) {
         self.put(STATUS, status);
         self.put(VALUE, value);
+        if let Some(n) = self.half_written.as_mut() {
+            // Caught in the middle: the low bytes are still the old ones for one read.
+            *n += 1;
+            let low = [0xffff, 0xff, 0xffffff][*n / 4 % 3];
+            for (address, word, torn) in [(STATUS, status, *n & 1), (VALUE, value, *n & 2)] {
+                if torn != 0 {
+                    self.put(address, word & !low | 0x713ef11e & low);
+                    self.after_read.push((address, word));
+                }
+            }
+        }
     }
     fn mailbox(&mut self) {
         let request = self.word(0x40104);
@@ -208,7 +351,13 @@ impl Camera {
                 let raw = data[offset..offset + n].to_vec();
                 self.write(a[3], &raw);
                 self.opened = Some((name, offset + n));
-                self.done(0, n as u32);
+                if self.failure == Some("read error") {
+                    self.done(0x1e, 0);
+                } else if self.eof_error && n == 0 {
+                    self.done(0x12, 0);
+                } else {
+                    self.done(0, n as u32);
+                }
             }
             6 => {
                 assert_eq!(a[1], 16);
@@ -217,7 +366,10 @@ impl Camera {
                 if self.failure == Some("short") {
                     n = n.saturating_sub(1)
                 }
-                let raw = self.read(a[3], n as usize);
+                let mut raw = self.read(a[3], n as usize);
+                if self.failure == Some("bad card") {
+                    raw[n as usize / 2] ^= 1;
+                }
                 let data = self.files.get_mut(&name).unwrap();
                 data.resize(data.len().max(offset + n as usize), 0);
                 data[offset..offset + n as usize].copy_from_slice(&raw);
@@ -231,12 +383,27 @@ impl Camera {
                     self.files.get_mut(name).unwrap().truncate(a[2] as usize);
                 }
                 self.opened = None;
-                self.done(0, 0);
+                if self.failure == Some("close refused") {
+                    self.done(14, 0);
+                } else {
+                    self.done(0, 0);
+                }
             }
             8 => {
+                assert_eq!(a[0], 0x9100);
                 let name = self.text(a[1]);
-                self.files.remove(&name);
-                self.done(0, 0);
+                if self.failure == Some("unlink refused") && name.contains('3') {
+                    self.done(0x1e, 0);
+                } else if self.failure == Some("unlink ignored") {
+                    self.done(0, 0);
+                } else {
+                    let found = self.files.remove(&name).is_some();
+                    assert!(found, "the stock unlink hangs on a missing file: {name}");
+                    if self.failure == Some("unlink takes two") {
+                        self.files.remove("A:\\MANY9.BIN");
+                    }
+                    self.done(0, 0);
+                }
             }
             9 => {
                 let packet = a[0];
@@ -249,7 +416,13 @@ impl Camera {
                         .files
                         .iter()
                         .filter(|(n, _)| {
-                            pattern == "*.*" || n.rsplit('\\').next().unwrap() == pattern
+                            let name = n.rsplit('\\').next().unwrap();
+                            pattern == "*.*"
+                                || name.len() == pattern.len()
+                                    && name
+                                        .bytes()
+                                        .zip(pattern.bytes())
+                                        .all(|(n, p)| p == b'?' || n == p)
                         })
                         .map(|(n, d)| (n.clone(), d.clone(), 0x20))
                         .collect();
@@ -277,6 +450,55 @@ impl Camera {
                 self.opened = Some((name, a[2] as usize));
                 self.done(0, 0);
             }
+            11 if self.busy_heap.is_some() => {
+                self.with_heap(|heap, camera| {
+                    heap.others(camera);
+                    assert_eq!(heap.ours, None, "the block before was lost");
+                    heap.ours = Some(heap.malloc(camera, a[0]));
+                });
+            }
+            12 if self.busy_heap.is_some() => {
+                self.with_heap(|heap, camera| {
+                    heap.others(camera);
+                    assert_eq!(heap.ours.take(), Some(a[0]), "not the block it was given");
+                    heap.free(camera, a[0]);
+                });
+            }
+            11 => {
+                let mut at = self.word(HEAP_TOP);
+                if self.failure == Some("interposed") {
+                    self.put(at + 4, 64 | 1);
+                    at += 64;
+                }
+                if self.failure == Some("came and went") {
+                    // Allocated at the old top, then freed: its old header leads nowhere.
+                    self.put(at + 4, 0x340 | 1);
+                    at += 0x360;
+                }
+                if self.failure == Some("top came down")
+                    || self.failure == Some("came down, went up")
+                {
+                    // Another task freed the last 640 bytes; the old top is now inside the new block.
+                    self.put(at + 4, 0xdead_beef);
+                    at -= 640;
+                }
+                if self.failure != Some("heap refuses") {
+                    let chunk = (a[0] + 11) & !7;
+                    self.put(at + 4, chunk | 1);
+                    self.put(at + chunk + 4, 0x100 | 1);
+                    self.put(HEAP_TOP, at + chunk);
+                    self.heap_block = Some(at + 8);
+                    if self.failure == Some("came down, went up") {
+                        self.put(at + chunk + 4, 1200 | 1);
+                        self.put(at + chunk + 1204, 0x100 | 1);
+                        self.put(HEAP_TOP, at + chunk + 1200);
+                    }
+                }
+            }
+            12 => {
+                assert_eq!(self.heap_block.take(), Some(a[0]));
+                self.put(HEAP_TOP, a[0] - 8);
+            }
             _ => panic!("Unexpected stock call {target}"),
         }
         self.put(REQUEST, 0);
@@ -286,6 +508,16 @@ impl Camera {
 struct Endpoint(Arc<Mutex<Camera>>);
 impl Peer for Endpoint {
     fn control(&mut self, kind: RequestKind, envelope: [u8; 12]) -> Result<()> {
+        if kind != RequestKind::ReadCommand {
+            self.0.lock().unwrap().exchanges += 1;
+        }
+        if kind == RequestKind::WriteData {
+            let n = u32::from_be_bytes(envelope[6..10].try_into().unwrap());
+            self.0.lock().unwrap().data_out = Some(n as usize);
+        }
+        if kind == RequestKind::EmptyResponse {
+            self.0.lock().unwrap().reply = vec![0; 4];
+        }
         if kind == RequestKind::Open {
             self.0.lock().unwrap().reply = vec![42, 0, 0, 0, 0, 0, 1, 0];
         }
@@ -301,8 +533,22 @@ impl Peer for Endpoint {
     }
     fn write(&mut self, raw: &[u8]) -> Result<()> {
         let mut c = self.0.lock().unwrap();
+        if let Some(n) = c.data_out.take() {
+            assert_eq!(raw.len(), n);
+            let at = c.upload_at;
+            if c.failure != Some("upload lost") {
+                c.write(at, raw);
+            }
+            c.upload_at += n as u32;
+            return Ok(());
+        }
         let command = u32_at(raw, 0);
         match command {
+            0x760001 => {
+                assert!(u32_at(raw, 20) <= c.word(UPLOAD + 4));
+                c.upload_at = c.word(UPLOAD);
+                c.reply = raw.to_vec();
+            }
             0x150000 => {
                 let text = if u32_at(raw, 16) == 4 { "Model" } else { "1" };
                 c.reply = raw[..16].to_vec();
@@ -319,7 +565,15 @@ impl Peer for Endpoint {
                 c.reply = raw[..36].to_vec();
                 match function {
                     2 => {
+                        c.with_heap(|heap, camera| heap.others(camera));
                         let data = c.read(a, n);
+                        for (address, word) in std::mem::take(&mut c.after_read) {
+                            if (a..a + n as u32).contains(&address) {
+                                c.put(address, word);
+                            } else {
+                                c.after_read.push((address, word));
+                            }
+                        }
                         c.reply.extend(data);
                     }
                     3 => {
@@ -1207,4 +1461,784 @@ fn directory_size_width_is_explicit_and_geometry_is_checked() {
     sdk.directory_size_bytes = 4;
     sdk.directory_size_offset = u32::MAX;
     assert!(p.validate().is_err());
+}
+
+fn copy_profile() -> CopyProfile {
+    CopyProfile {
+        firmware_id: "model-1".into(),
+        piece_bytes: 512,
+        read_piece_bytes: Some(1024),
+        heap: Some(Heap {
+            malloc: 11,
+            free: 12,
+            top_cell: HEAP_TOP,
+            begin: HEAP,
+            end: HEAP + 0x10000,
+            reserve: 0x1000,
+            buffer_bytes: 8192,
+        }),
+        upload: Some(UploadCells {
+            pointer: UPLOAD,
+            capacity: UPLOAD + 4,
+        }),
+        code_checks: vec![],
+    }
+}
+fn copy_camera() -> Arc<Mutex<Camera>> {
+    let camera = camera();
+    {
+        let mut c = camera.lock().unwrap();
+        c.put(HEAP_TOP, HEAP + 0x400);
+        c.put(UPLOAD, 0x80000);
+        c.put(UPLOAD + 4, 0x20000);
+        c.eof_error = true;
+    }
+    camera
+}
+/// Write then read one file through the copy path; returns both receipts.
+async fn copy_round_trip(
+    camera: &Arc<Mutex<Camera>>,
+    copy: &CopyProfile,
+    data: &[u8],
+) -> Result<(CopyReceipt, CopyReceipt)> {
+    let mut session = peer_session(Endpoint(camera.clone()), 8192, None).await?;
+    let path = || "A:\\COPY.BIN".to_string();
+    let (_, wrote) = execute_copy(
+        &mut session,
+        limits(),
+        &profile(),
+        copy,
+        Request::Write {
+            path: path(),
+            data: data.to_vec(),
+        },
+    )
+    .await?;
+    assert_eq!(camera.lock().unwrap().files[&path()], data);
+    let (response, read) = execute_copy(
+        &mut session,
+        limits(),
+        &profile(),
+        copy,
+        Request::Read {
+            path: path(),
+            max_bytes: 1 << 20,
+            expected_bytes: None,
+        },
+    )
+    .await?;
+    let Response::Bytes(got) = response else {
+        panic!()
+    };
+    assert_eq!(got, data);
+    Ok((wrote, read))
+}
+fn copy_restored(c: &Camera) {
+    restored(c);
+    assert_eq!(c.word(UPLOAD), 0x80000);
+    assert_eq!(c.word(UPLOAD + 4), 0x20000);
+    assert_eq!(c.heap_block, None);
+}
+fn payload(n: usize) -> Vec<u8> {
+    (0..n).map(|i| (i * 31 + i / 251) as u8).collect()
+}
+
+#[test]
+fn copy_uses_one_heap_block_and_bulk_pieces_and_puts_everything_back() {
+    block_on(async {
+        // Sizes around the buffer, the piece and the control-read windows; 16384 ends
+        // exactly on a stock call, 4097 is the smallest block sent through E0.
+        for size in [0, 1, 255, 4096, 4097, 8191, 8192, 8193, 16384, 20001] {
+            let camera = copy_camera();
+            let data = payload(size);
+            let (wrote, read) = copy_round_trip(&camera, &copy_profile(), &data)
+                .await
+                .unwrap_or_else(|e| panic!("{size}: {e}"));
+            assert!(wrote.heap && read.heap, "{size}");
+            let bulk = size as u32 / 8192 * 8192;
+            let rest = size as u32 - bulk;
+            let sent = if rest > 4096 { bulk + rest } else { bulk };
+            assert_eq!(wrote.cpu_written, size as u32 - sent, "{size}");
+            assert_eq!(wrote.e0_pieces, sent.div_ceil(512), "{size}");
+            let c = camera.lock().unwrap();
+            assert_eq!(c.word(HEAP_TOP), HEAP + 0x400);
+            assert_eq!(c.allocations, 0, "the pool is not used");
+            copy_restored(&c);
+        }
+    })
+}
+
+#[test]
+fn copy_needs_far_fewer_exchanges_than_the_plain_path() {
+    block_on(async {
+        let data = payload(16384);
+        let camera = copy_camera();
+        copy_round_trip(&camera, &copy_profile(), &data)
+            .await
+            .unwrap();
+        let copied = camera.lock().unwrap().exchanges;
+        let camera = copy_camera();
+        let mut session = peer_session(Endpoint(camera.clone()), 8192, None)
+            .await
+            .unwrap();
+        execute(
+            &mut session,
+            limits(),
+            &profile(),
+            Request::Write {
+                path: "A:\\COPY.BIN".into(),
+                data,
+            },
+        )
+        .await
+        .unwrap();
+        let plain = camera.lock().unwrap().exchanges;
+        assert!(copied * 5 < plain, "{copied} against {plain}");
+    })
+}
+
+#[test]
+fn copy_finds_its_block_after_another_task_allocates() {
+    block_on(async {
+        let camera = copy_camera();
+        camera.lock().unwrap().failure = Some("interposed");
+        let (wrote, _) = copy_round_trip(&camera, &copy_profile(), &payload(9000))
+            .await
+            .unwrap();
+        assert!(wrote.heap);
+        copy_restored(&camera.lock().unwrap());
+    })
+}
+
+#[test]
+fn copy_finds_its_block_after_another_task_frees() {
+    block_on(async {
+        for failure in ["top came down", "came down, went up", "came and went"] {
+            let camera = copy_camera();
+            {
+                let mut c = camera.lock().unwrap();
+                // Something that looks like the block, but nothing in use follows it.
+                let chunk = (copy_profile().heap.unwrap().buffer_bytes + 512 + 32 + 11) & !7;
+                c.put(HEAP + 0x200 + 4, chunk | 1);
+                c.put(HEAP_TOP, HEAP + 0x1000);
+                c.failure = Some(failure);
+            }
+            let (wrote, read) = copy_round_trip(&camera, &copy_profile(), &payload(9000))
+                .await
+                .unwrap();
+            assert!(wrote.heap && read.heap, "{failure}");
+            assert!(camera.lock().unwrap().heap_block.is_none());
+        }
+    })
+}
+
+#[test]
+fn copy_finds_its_block_in_a_busy_heap() {
+    block_on(async {
+        let (mut heap, mut pool, mut lost) = (0, 0, 0);
+        let first: u64 = std::env::var("BUSY_HEAP").map_or(1, |n| n.parse().unwrap());
+        for seed in first..first + 20 {
+            let camera = copy_camera();
+            {
+                let mut c = camera.lock().unwrap();
+                c.files.insert("A:\\COPY.BIN".into(), payload(700));
+                let busy = BusyHeap::new(&mut c, seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+                c.busy_heap = Some(busy);
+            }
+            let mut session = peer_session(Endpoint(camera.clone()), 8192, None)
+                .await
+                .unwrap();
+            for _ in 0..50 {
+                let request = Request::Read {
+                    path: "A:\\COPY.BIN".into(),
+                    max_bytes: 1000,
+                    expected_bytes: None,
+                };
+                let (limits, stock, copy) = (limits(), profile(), copy_profile());
+                match execute_copy(&mut session, limits, &stock, &copy, request).await {
+                    Ok((Response::Bytes(data), receipt)) => {
+                        assert_eq!(data, payload(700));
+                        if receipt.heap { heap += 1 } else { pool += 1 }
+                    }
+                    Ok(_) => panic!(),
+                    Err(error) => {
+                        assert!(
+                            error.to_string().contains("not found in the heap"),
+                            "{error}"
+                        );
+                        lost += 1;
+                        break;
+                    }
+                }
+            }
+        }
+        println!(
+            "busy heap: {heap} copies in the heap block, {pool} in the pool, {lost} blocks lost"
+        );
+        // This heap is far busier, and has 1,024 request sizes instead of 16,384. A wrong
+        // block fails in `free` above; a lost one has to stay rare.
+        assert!(lost * 200 < heap, "{lost} of {heap}");
+        assert!(pool * 5 < heap, "{pool} against {heap}");
+    })
+}
+
+#[test]
+fn copy_without_heap_room_or_upload_descriptor_uses_the_plain_buffer() {
+    block_on(async {
+        let data = payload(9000);
+        // The heap is nearly full, already larger than the request, or refuses.
+        for (top, end, failure) in [
+            (HEAP + 0x400, HEAP + 0x3000, None),
+            (HEAP + 0x5000, HEAP + 0x10000, None),
+            (HEAP + 0x400, HEAP + 0x10000, Some("heap refuses")),
+        ] {
+            let mut profile = copy_profile();
+            profile.heap.as_mut().unwrap().end = end;
+            let camera = copy_camera();
+            {
+                let mut c = camera.lock().unwrap();
+                c.put(HEAP_TOP, top);
+                c.failure = failure;
+            }
+            let (wrote, read) = copy_round_trip(&camera, &profile, &data).await.unwrap();
+            assert!(!wrote.heap && !read.heap);
+            assert_eq!(wrote.buffer_bytes, 64);
+            copy_restored(&camera.lock().unwrap());
+        }
+        // Without a usable E0 descriptor the data goes as CPU writes.
+        for (pointer, capacity) in [(0, 0x20000), (0x80000, 0x200)] {
+            let camera = copy_camera();
+            {
+                let mut c = camera.lock().unwrap();
+                c.put(UPLOAD, pointer);
+                c.put(UPLOAD + 4, capacity);
+            }
+            let (wrote, _) = copy_round_trip(&camera, &copy_profile(), &data)
+                .await
+                .unwrap();
+            assert_eq!((wrote.e0_pieces, wrote.cpu_written), (0, 9000));
+            assert_eq!(camera.lock().unwrap().word(UPLOAD), pointer);
+        }
+    })
+}
+
+#[test]
+fn copy_refuses_lost_upload_bytes_and_a_foreign_profile() {
+    block_on(async {
+        let camera = copy_camera();
+        camera.lock().unwrap().failure = Some("upload lost");
+        let error = copy_round_trip(&camera, &copy_profile(), &payload(9000))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("control read"), "{error}");
+        copy_restored(&camera.lock().unwrap());
+        let mut other = copy_profile();
+        other.firmware_id = "model-2".into();
+        let camera = copy_camera();
+        assert!(
+            copy_round_trip(&camera, &other, &payload(10))
+                .await
+                .is_err()
+        );
+        assert_eq!(camera.lock().unwrap().mutations, 0);
+        let mut changed = copy_profile();
+        changed.code_checks = vec![fujimod_catalog_card::CodeCheck {
+            name: "malloc".into(),
+            address: 0x9500,
+            size: 16,
+            sha256: "0".repeat(64),
+        }];
+        let camera = copy_camera();
+        assert!(
+            copy_round_trip(&camera, &changed, &payload(10))
+                .await
+                .is_err()
+        );
+        assert_eq!(camera.lock().unwrap().mutations, 0);
+    })
+}
+
+fn batch_files(sizes: &[usize]) -> Vec<(String, Vec<u8>)> {
+    sizes
+        .iter()
+        .enumerate()
+        .map(|(i, &n)| {
+            let data = payload(n + i).split_off(i);
+            (format!("A:\\MANY{i}.BIN"), data)
+        })
+        .collect()
+}
+async fn batch(camera: &Arc<Mutex<Camera>>, request: Request) -> Result<(Response, CopyReceipt)> {
+    let mut session = peer_session(Endpoint(camera.clone()), 8192, None).await?;
+    execute_copy(&mut session, limits(), &profile(), &copy_profile(), request).await
+}
+
+#[test]
+fn many_files_share_one_borrow_and_few_transfers() {
+    block_on(async {
+        // The buffer holds 8192 bytes: several rounds, empty and tiny files, a file that
+        // ends on a cache line, and the largest one a batch takes (8064 + 1 + shift).
+        let files = batch_files(&[0, 1, 63, 64, 65, 3000, 4097, 0, 2000, 8063, 5, 700]);
+        let camera = copy_camera();
+        let (response, wrote) = batch(
+            &camera,
+            Request::WriteMany {
+                files: files.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(response, Response::Done) && wrote.heap);
+        {
+            let c = camera.lock().unwrap();
+            for (path, data) in &files {
+                assert_eq!(&c.files[path], data, "{path}");
+            }
+            copy_restored(&c);
+        }
+        let mut wanted: Vec<_> = files.iter().map(|(p, _)| (p.clone(), 1 << 20)).collect();
+        wanted.insert(3, ("A:\\NONE.BIN".into(), 100)); // not on the card
+        wanted.push((files[5].0.clone(), 2999)); // one byte over its limit
+        wanted.push((files[5].0.clone(), 3000)); // exactly at its limit
+        let (response, read) = batch(&camera, Request::ReadMany { files: wanted })
+            .await
+            .unwrap();
+        let Response::Files(mut got) = response else {
+            panic!()
+        };
+        assert!(read.heap);
+        assert_eq!(got.pop(), Some(BatchFile::Bytes(files[5].1.clone())));
+        assert_eq!(got.pop(), Some(BatchFile::TooLarge));
+        assert_eq!(got.remove(3), BatchFile::NotOpened(6));
+        assert_eq!(got.len(), files.len());
+        for (got, (path, data)) in got.iter().zip(&files) {
+            assert_eq!(got, &BatchFile::Bytes(data.clone()), "{path}");
+        }
+        copy_restored(&camera.lock().unwrap());
+    })
+}
+
+#[test]
+fn an_empty_file_reads_as_empty_and_a_failing_card_does_not() {
+    block_on(async {
+        let camera = copy_camera();
+        {
+            let mut c = camera.lock().unwrap();
+            c.files.insert("A:\\EMPTY.BIN".into(), Vec::new());
+            c.files.insert("A:\\DATA.BIN".into(), payload(500));
+        }
+        let mut session = peer_session(Endpoint(camera.clone()), 8192, None)
+            .await
+            .unwrap();
+        for (path, data) in [
+            ("A:\\EMPTY.BIN", Vec::new()),
+            ("A:\\DATA.BIN", payload(500)),
+        ] {
+            for failure in [None, Some("read error"), None] {
+                camera.lock().unwrap().failure = failure;
+                let request = Request::Read {
+                    path: path.into(),
+                    max_bytes: 1000,
+                    expected_bytes: None,
+                };
+                let got =
+                    execute_copy(&mut session, limits(), &profile(), &copy_profile(), request)
+                        .await;
+                if failure.is_some() && !data.is_empty() {
+                    let error = got.err().unwrap().to_string();
+                    assert!(
+                        error.contains("SDK read failed") && error.contains("0x1e"),
+                        "{error}"
+                    );
+                    assert!(!error.contains("cleanup"), "{error}");
+                } else {
+                    let (Response::Bytes(got), _) = got.unwrap() else {
+                        panic!()
+                    };
+                    assert_eq!(got, data);
+                }
+            }
+        }
+        camera.lock().unwrap().failure = Some("read error");
+        let files = ["A:\\DATA.BIN", "A:\\EMPTY.BIN"].map(|p| (p.to_string(), 1000));
+        let (response, _) = batch(
+            &camera,
+            Request::ReadMany {
+                files: files.into(),
+            },
+        )
+        .await
+        .unwrap();
+        let Response::Files(got) = response else {
+            panic!()
+        };
+        assert_eq!(
+            got,
+            [BatchFile::NotRead(0x1e), BatchFile::Bytes(Vec::new())]
+        );
+        copy_restored(&camera.lock().unwrap());
+    })
+}
+
+#[test]
+fn completions_read_while_the_camera_writes_them_are_read_again() {
+    block_on(async {
+        let files = batch_files(&[0, 1, 700, 3000, 0x1e, 2000]);
+        let camera = copy_camera();
+        camera.lock().unwrap().half_written = Some(0);
+        let write = Request::WriteMany {
+            files: files.clone(),
+        };
+        batch(&camera, write).await.unwrap();
+        let wanted = files.iter().map(|(p, _)| (p.clone(), 1 << 20)).collect();
+        let (response, _) = batch(&camera, Request::ReadMany { files: wanted })
+            .await
+            .unwrap();
+        let Response::Files(got) = response else {
+            panic!()
+        };
+        for (got, (path, data)) in got.iter().zip(&files) {
+            assert_eq!(got, &BatchFile::Bytes(data.clone()), "{path}");
+        }
+        copy_restored(&camera.lock().unwrap());
+        for _ in 0..8 {
+            copy_round_trip(&camera, &copy_profile(), &payload(9000))
+                .await
+                .unwrap();
+        }
+        // The plain path waits for the same words.
+        let mut session = peer_session(Endpoint(camera.clone()), 8192, None)
+            .await
+            .unwrap();
+        for (path, data) in files.iter().filter(|(_, data)| data.len() > 64) {
+            let read = Request::Read {
+                path: path.clone(),
+                max_bytes: 1 << 20,
+                expected_bytes: Some(data.len() as u32),
+            };
+            let got = execute(&mut session, limits(), &profile(), read)
+                .await
+                .unwrap();
+            assert!(
+                matches!(got, Response::Bytes(got) if got == *data),
+                "{path}"
+            );
+        }
+        assert!(camera.lock().unwrap().half_written > Some(100));
+    })
+}
+
+#[test]
+fn a_refused_close_is_reported_and_everything_is_given_back() {
+    block_on(async {
+        let files = batch_files(&[700, 700]);
+        let wanted = files.iter().map(|(p, _)| (p.clone(), 1000)).collect();
+        let single = Request::Write {
+            path: "A:\\ONE.BIN".into(),
+            data: payload(700),
+        };
+        let camera = copy_camera();
+        for (path, data) in &files {
+            let mut c = camera.lock().unwrap();
+            c.files.insert(path.clone(), data.clone());
+        }
+        for request in [
+            Request::ReadMany { files: wanted },
+            Request::WriteMany {
+                files: files.clone(),
+            },
+            single,
+        ] {
+            camera.lock().unwrap().failure = Some("close refused");
+            let error = batch(&camera, request).await.err().unwrap();
+            assert!(
+                error.to_string().contains("Card close failed: 0xe"),
+                "{error}"
+            );
+            let mut c = camera.lock().unwrap();
+            copy_restored(&c);
+            c.failure = None;
+        }
+        let wanted = files.iter().map(|(p, _)| (p.clone(), 1000)).collect();
+        batch(&camera, Request::ReadMany { files: wanted })
+            .await
+            .unwrap();
+    })
+}
+
+#[test]
+fn many_files_take_a_fraction_of_the_exchanges() {
+    block_on(async {
+        let files = batch_files(&[600; 12]);
+        let camera = copy_camera();
+        batch(
+            &camera,
+            Request::WriteMany {
+                files: files.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        let wanted: Vec<_> = files.iter().map(|(p, _)| (p.clone(), 1 << 20)).collect();
+        camera.lock().unwrap().exchanges = 0;
+        batch(
+            &camera,
+            Request::ReadMany {
+                files: wanted.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        let together = std::mem::take(&mut camera.lock().unwrap().exchanges);
+        let mut session = peer_session(Endpoint(camera.clone()), 8192, None)
+            .await
+            .unwrap();
+        let request = |(path, max_bytes): &(String, u32)| Request::Read {
+            path: path.clone(),
+            max_bytes: *max_bytes,
+            expected_bytes: None,
+        };
+        for file in &wanted {
+            execute_copy(
+                &mut session,
+                limits(),
+                &profile(),
+                &copy_profile(),
+                request(file),
+            )
+            .await
+            .unwrap();
+        }
+        let single = std::mem::take(&mut camera.lock().unwrap().exchanges);
+        for file in &wanted {
+            execute(&mut session, limits(), &profile(), request(file))
+                .await
+                .unwrap();
+        }
+        let plain = camera.lock().unwrap().exchanges;
+        println!("12 files: {together} exchanges together, {single} one by one, {plain} plain");
+        assert!(together * 2 < single, "{together} against {single}");
+        assert!(together * 5 < plain, "{together} against {plain}");
+    })
+}
+
+#[test]
+fn a_failed_batch_gives_everything_back_or_fences() {
+    block_on(async {
+        let files = batch_files(&[3000, 3000, 3000]);
+        let write = || Request::WriteMany {
+            files: files.clone(),
+        };
+        // Bytes lost on the way up: no file has been touched yet.
+        let camera = copy_camera();
+        camera.lock().unwrap().failure = Some("upload lost");
+        let error = batch(&camera, write()).await.err().unwrap();
+        assert!(error.to_string().contains("control read"), "{error}");
+        {
+            let c = camera.lock().unwrap();
+            assert!(!c.files.contains_key(&files[0].0));
+            copy_restored(&c);
+        }
+        let camera = copy_camera();
+        camera.lock().unwrap().failure = Some("short");
+        let error = batch(&camera, write()).await.err().unwrap();
+        assert!(error.to_string().contains("short/error write"), "{error}");
+        copy_restored(&camera.lock().unwrap());
+        // The card keeps other bytes than it was given.
+        let camera = copy_camera();
+        camera.lock().unwrap().failure = Some("bad card");
+        let error = batch(&camera, write()).await.err().unwrap();
+        assert!(
+            error.to_string().contains("reads back differently"),
+            "{error}"
+        );
+        copy_restored(&camera.lock().unwrap());
+        // Too large for the buffer: refused before the slot is borrowed.
+        let camera = copy_camera();
+        let large = Request::WriteMany {
+            files: batch_files(&[8192]),
+        };
+        assert!(batch(&camera, large).await.is_err());
+        copy_restored(&camera.lock().unwrap());
+    })
+}
+
+#[test]
+fn a_copy_profile_lists_and_deletes_with_fewer_exchanges() {
+    block_on(async {
+        let camera = copy_camera();
+        for (path, data) in batch_files(&[10; 20]) {
+            camera.lock().unwrap().files.insert(path, data);
+        }
+        let list = || Request::List {
+            pattern: "A:\\*.*".into(),
+        };
+        let mut session = peer_session(Endpoint(camera.clone()), 8192, None)
+            .await
+            .unwrap();
+        let Response::Entries(plain) = execute(&mut session, limits(), &profile(), list())
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let before = std::mem::take(&mut camera.lock().unwrap().exchanges);
+        let (Response::Entries(held), _) = batch(&camera, list()).await.unwrap() else {
+            panic!()
+        };
+        let after = std::mem::take(&mut camera.lock().unwrap().exchanges);
+        assert_eq!((held.len(), &held), (21, &plain));
+        println!("21 entries: {after} exchanges held, {before} plain");
+        assert!(after * 2 < before, "{after} against {before}");
+        let (response, _) = batch(
+            &camera,
+            Request::Delete {
+                path: "A:\\MANY3.BIN".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(response, Response::Done));
+        let c = camera.lock().unwrap();
+        assert_eq!(c.files.len(), 20);
+        assert!(!c.files.contains_key("A:\\MANY3.BIN"));
+        copy_restored(&c);
+    })
+}
+
+#[test]
+fn many_deletes_share_one_borrow() {
+    block_on(async {
+        let files = batch_files(&[10; 12]);
+        let paths: Vec<_> = files.iter().map(|(p, _)| p.clone()).collect();
+        let camera = copy_camera();
+        let fill = |failure| {
+            let mut c = camera.lock().unwrap();
+            c.files.extend(files.iter().cloned());
+            c.failure = failure;
+            c.exchanges = 0;
+        };
+        let delete = |paths: &[String]| Request::DeleteMany {
+            paths: paths.to_vec(),
+        };
+        // Missing names count as deleted, also one given twice; other files stay.
+        fill(None);
+        let mut with_missing = paths.clone();
+        with_missing.insert(4, "A:\\NONE.BIN".into());
+        with_missing.push(paths[0].clone());
+        let (response, receipt) = batch(&camera, delete(&with_missing)).await.unwrap();
+        assert!(matches!(
+            response,
+            Response::Deleted {
+                gone: 14,
+                refused: None
+            }
+        ));
+        assert!(!receipt.heap, "no large block for a delete");
+        let together = {
+            let c = camera.lock().unwrap();
+            assert!(c.files.keys().eq(["A:\\OLD.BIN"]), "{:?}", c.files.keys());
+            copy_restored(&c);
+            c.exchanges
+        };
+        fill(None);
+        for path in &paths {
+            batch(&camera, Request::Delete { path: path.clone() })
+                .await
+                .unwrap();
+        }
+        let single = camera.lock().unwrap().exchanges;
+        println!("12 deletes: {together} exchanges together, {single} one by one");
+        assert!(together * 3 < single, "{together} against {single}");
+        // The camera refuses the fourth file: three are gone, nothing after it is touched.
+        fill(Some("unlink refused"));
+        let (response, _) = batch(&camera, delete(&paths)).await.unwrap();
+        assert!(matches!(
+            response,
+            Response::Deleted {
+                gone: 3,
+                refused: Some(0x1e)
+            }
+        ));
+        {
+            let c = camera.lock().unwrap();
+            assert_eq!(c.files.len(), 1 + 9);
+            copy_restored(&c);
+        }
+        // Success reported, but the file is still there.
+        fill(Some("unlink ignored"));
+        let error = batch(&camera, delete(&paths)).await.err().unwrap();
+        assert!(error.to_string().contains("remains visible"), "{error}");
+        copy_restored(&camera.lock().unwrap());
+        // A neighbour nobody named goes with it: never a quiet success.
+        fill(Some("unlink takes two"));
+        let error = batch(&camera, delete(&paths[..5])).await.err().unwrap();
+        assert!(
+            error.to_string().contains("disappeared (A:\\MANY9.BIN)"),
+            "{error}"
+        );
+        copy_restored(&camera.lock().unwrap());
+        // No wildcards, no folder tricks.
+        fill(None);
+        for bad in [
+            "A:\\*.BIN",
+            "A:\\MANY?.BIN",
+            "A:\\DCIM\\",
+            "B:\\X.BIN",
+            "A:\\..\\X.BIN",
+        ] {
+            assert!(batch(&camera, delete(&[bad.to_owned()])).await.is_err());
+        }
+        assert_eq!(camera.lock().unwrap().files.len(), 1 + 12);
+    })
+}
+
+#[test]
+fn a_lost_callback_in_a_held_operation_fences() {
+    block_on(async {
+        let camera = copy_camera();
+        let mut session = peer_session(Endpoint(camera.clone()), 8192, None)
+            .await
+            .unwrap();
+        camera.lock().unwrap().failure = Some("lost");
+        let request = Request::ReadMany {
+            files: vec![("A:\\OLD.BIN".into(), 10)],
+        };
+        let failed = execute_copy(&mut session, limits(), &profile(), &copy_profile(), request)
+            .await
+            .is_err();
+        assert!(failed);
+        let again = execute(
+            &mut session,
+            limits(),
+            &profile(),
+            Request::List {
+                pattern: "A:\\*.*".into(),
+            },
+        )
+        .await;
+        assert!(again.is_err(), "no further work on an uncertain session");
+    })
+}
+
+#[test]
+fn the_x_t4_copy_profile_fits_the_catalog() {
+    let capability: FirmwareCard = serde_json::from_str(include_str!(
+        "../../../../../catalog/firmware/xt4/2.12/card-files.generated.json"
+    ))
+    .unwrap();
+    let copy: CopyProfile =
+        serde_json::from_str(include_str!("../../../profiles/xt4-212.card-copy.json")).unwrap();
+    copy.validate(&capability).unwrap();
+    let bulk: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../catalog/firmware/xt4/2.12/bulk.generated.json"
+    ))
+    .unwrap();
+    let cells = copy.upload.as_ref().unwrap();
+    assert_eq!(bulk["upload"]["pointer"], cells.pointer);
+    assert_eq!(bulk["upload"]["capacity_address"], cells.capacity);
+    let checks = serde_json::to_value(&copy.code_checks).unwrap();
+    for check in bulk["upload"]["code_checks"].as_array().unwrap() {
+        assert!(checks.as_array().unwrap().contains(check), "{check}");
+    }
 }

@@ -39,6 +39,8 @@ pub struct Session {
     /// Digest of the card capability whose identity and stock-code checks
     /// already passed on this connection; cleared by any failed card operation.
     card_verified: Option<[u8; 32]>,
+    /// The same for a card copy profile; cleared together with `card_verified`.
+    copy_verified: Option<[u8; 32]>,
 }
 impl Session {
     pub(crate) async fn open(
@@ -49,6 +51,7 @@ impl Session {
         Ok(Self {
             core: Core::open(crate::trace::Observed::new(io, trace), max_reply_bytes).await?,
             card_verified: None,
+            copy_verified: None,
         })
     }
     pub(crate) async fn replay(
@@ -63,6 +66,7 @@ impl Session {
             )
             .await?,
             card_verified: None,
+            copy_verified: None,
         })
     }
     pub(crate) async fn from_peer(
@@ -77,6 +81,7 @@ impl Session {
             )
             .await?,
             card_verified: None,
+            copy_verified: None,
         })
     }
     /// Callback operation boundary: retain a completed raw reply so the caller
@@ -94,6 +99,15 @@ impl Session {
     }
     pub(crate) fn set_card_verified(&mut self, digest: Option<[u8; 32]>) {
         self.card_verified = digest;
+        if digest.is_none() {
+            self.copy_verified = None;
+        }
+    }
+    pub(crate) fn copy_verified(&self) -> Option<[u8; 32]> {
+        self.copy_verified
+    }
+    pub(crate) fn set_copy_verified(&mut self, digest: Option<[u8; 32]>) {
+        self.copy_verified = digest;
     }
     pub fn trace(&self) -> Option<crate::trace::Trace> {
         self.core.io.trace()

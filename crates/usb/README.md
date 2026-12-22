@@ -14,7 +14,19 @@ Python sessions expose `card_list`, `card_read`, `card_write` and `card_delete`.
 Pass a capability JSON document from `fujimod.catalog.card_profiles()`;
 `card_read` additionally requires an explicit maximum byte count; an optional
 `expected_bytes` (1..=maximum) reads exactly that many bytes without the
-end-of-file probe and errors if the file is shorter.
+end-of-file probe and errors if the file is shorter. `card_directory` lists the
+files and subfolders of one folder.
+
+The `card_copy_*` calls do the same work faster on a firmware with a copy profile, a
+JSON document such as `profiles/xt4-212.card-copy.json`. A copy borrows one large
+block from the camera's own heap, lets the stock file calls fill or empty it, and
+moves the data over the stock E1 and E0 bulk pipes; when the camera has no such block
+free it uses the plain 64 KiB block. The profile's code hashes are proven once per
+connection before anything is written. `card_copy_read_many`, `card_copy_write_many`
+and `card_copy_delete_many` handle many small files with one borrow. A group delete
+lists the files first, deletes only files it has just seen, and lists again: a file
+that is still there, or another file that disappeared, is an error.
+
 The library provides nusb discovery and explicit interface
 selection, C0/C2/C4 session lifecycle, D0/D1 command exchanges, information
 selectors, configuration commands, debug events and console polling, log reads,

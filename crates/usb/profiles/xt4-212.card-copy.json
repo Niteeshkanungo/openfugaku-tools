@@ -1,0 +1,104 @@
+{
+  "firmware_id": "xt4-212",
+  "piece_bytes": 65536,
+  "read_piece_bytes": 1048576,
+  "heap": {
+    "malloc": 20793264,
+    "free": 20793296,
+    "top_cell": 24331760,
+    "begin": 29421476,
+    "end": 31518628,
+    "reserve": 262144,
+    "buffer_bytes": 1048576
+  },
+  "upload": {
+    "pointer": 41444224,
+    "capacity": 41444228
+  },
+  "code_checks": [
+    {
+      "name": "heap_malloc",
+      "address": 20793264,
+      "size": 32,
+      "sha256": "c7d18b962fa9d9d5fc5e057c45504434cb59f303a016c41a23b5c9f60e99a574"
+    },
+    {
+      "name": "heap_free",
+      "address": 20793296,
+      "size": 32,
+      "sha256": "55b15c43f619bd724542f4f87219941df8526d3e3868cf09d2130ee138a1276b"
+    },
+    {
+      "name": "heap_malloc_r",
+      "address": 20793328,
+      "size": 1872,
+      "sha256": "fa2df716cb0a9c9d06deaefd29a7da53123b859fb9711e91d3c8e6b0f33837f4"
+    },
+    {
+      "name": "heap_free_r",
+      "address": 20800676,
+      "size": 724,
+      "sha256": "f7be548da0b5deb1f648b3b5effef24e4842bdad44d7ab1bfead274a48474efe"
+    },
+    {
+      "name": "heap_lock",
+      "address": 19411732,
+      "size": 104,
+      "sha256": "9ba039219b8ef6ef2e479906369429ccad4791b41ef0989d6f676c14fac014c5"
+    },
+    {
+      "name": "heap_unlock",
+      "address": 19411836,
+      "size": 72,
+      "sha256": "df9be3994954c21a5eda0484865a0e68aa1e447bbe572073f4d8abf77a2afc0a"
+    },
+    {
+      "name": "heap_sbrk",
+      "address": 19411648,
+      "size": 84,
+      "sha256": "4943427026f9173601d453573d9b886ea430d95bcfcddfda82798962293350c5"
+    },
+    {
+      "name": "bulk_upload_command",
+      "address": 34215252,
+      "size": 188,
+      "sha256": "f0833ba8b15717f8024f4602207f865ac6456a92e5c010d6111cedd4efcdede8"
+    },
+    {
+      "name": "bulk_upload_data",
+      "address": 34215592,
+      "size": 176,
+      "sha256": "bad2781f4399a79ad31897ca5f562bcd42df27707bd78443464060961a129c43"
+    },
+    {
+      "name": "bulk_upload_complete",
+      "address": 34213512,
+      "size": 324,
+      "sha256": "86351140ffa76a9565c7dab3bc90f828e772735a672ac4338bacbc6231ea02ff"
+    },
+    {
+      "name": "bulk_upload_setup",
+      "address": 34219448,
+      "size": 236,
+      "sha256": "511f5e13db13204352e3227d7591029792b46a873ce8149e43792a5738ab75db"
+    },
+    {
+      "name": "bulk_upload_le32",
+      "address": 34214084,
+      "size": 52,
+      "sha256": "fd8d195a69e3ab7f1ea4fb72ba93c30a87131e866fa973f2fd509d0b05c87a1c"
+    },
+    {
+      "name": "bulk_upload_opcode_compare",
+      "address": 34220672,
+      "size": 16,
+      "sha256": "73f3d184bc6134409ee10c89ee3e008b58d9eee33649adf01dbd2fb5801340da"
+    },
+    {
+      "name": "bulk_upload_opcode_case",
+      "address": 34220688,
+      "size": 20,
+      "sha256": "3e20a526d1bb336c08ecaea4316fd431f6fb373785e987c219e2164c89d04272"
+    }
+  ]
+}

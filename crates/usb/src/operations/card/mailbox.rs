@@ -451,6 +451,9 @@ impl Mailbox<'_> {
                 self.command(3, 0).await?;
                 Ok(Response::Done)
             }
+            Request::ReadMany { .. } | Request::WriteMany { .. } | Request::DeleteMany { .. } => {
+                Err(fail("The installed file service moves one file at a time"))
+            }
         }
     }
 }

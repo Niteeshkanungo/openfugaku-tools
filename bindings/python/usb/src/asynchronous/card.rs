@@ -16,6 +16,28 @@ impl AsyncSession {
         .await
     }
 
+    async fn copy(
+        &self,
+        capability: String,
+        copy: String,
+        request: Request,
+    ) -> PyResult<(Response, String)> {
+        let capability = profile(&capability)?;
+        let copy: card::CopyProfile =
+            serde_json::from_str(&copy).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let limits = self.limits.memory;
+        let (response, receipt) = self
+            .with(move |session| {
+                Box::pin(async move {
+                    card::execute_copy(session, limits, &capability, &copy, request).await
+                })
+            })
+            .await?;
+        let receipt =
+            serde_json::to_string(&receipt).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok((response, receipt))
+    }
+
     async fn mount(&self, request: Request) -> PyResult<Response> {
         let slot = self.mount.clone();
         let limits = self.limits.memory;
@@ -95,6 +117,149 @@ impl AsyncSession {
         self.card(profile(&capability)?, Request::Write { path, data })
             .await?;
         Ok(())
+    }
+    /// `card_read` through a large heap buffer and E1 pieces, as described by the JSON
+    /// copy profile. Returns the bytes and a JSON receipt with counts and times.
+    #[pyo3(signature = (capability, copy, path, max_bytes, expected_bytes=None))]
+    async fn card_copy_read(
+        &self,
+        capability: String,
+        copy: String,
+        path: String,
+        max_bytes: u32,
+        expected_bytes: Option<u32>,
+    ) -> PyResult<(Py<PyBytes>, String)> {
+        let request = Request::Read {
+            path,
+            max_bytes,
+            expected_bytes,
+        };
+        match self.copy(capability, copy, request).await? {
+            (Response::Bytes(data), receipt) => Ok((bytes(data), receipt)),
+            _ => unreachable!("read response"),
+        }
+    }
+    /// `card_write` through a large heap buffer filled by E0 pieces; returns the receipt.
+    async fn card_copy_write(
+        &self,
+        capability: String,
+        copy: String,
+        path: String,
+        data: Vec<u8>,
+    ) -> PyResult<String> {
+        let (_, receipt) = self
+            .copy(capability, copy, Request::Write { path, data })
+            .await?;
+        Ok(receipt)
+    }
+    /// Read many small files (path, most bytes) with one borrow and as few transfers as
+    /// they fit. Returns per file the bytes, or None and the reason, and the receipt.
+    async fn card_copy_read_many(
+        &self,
+        capability: String,
+        copy: String,
+        files: Vec<(String, u32)>,
+    ) -> PyResult<(Vec<(Option<Py<PyBytes>>, String)>, String)> {
+        let request = Request::ReadMany { files };
+        match self.copy(capability, copy, request).await? {
+            (Response::Files(files), receipt) => Ok((
+                files
+                    .into_iter()
+                    .map(|file| match file {
+                        card::BatchFile::Bytes(data) => (Some(bytes(data)), String::new()),
+                        card::BatchFile::NotOpened(status) => {
+                            (None, format!("Card open failed: {status:#x}"))
+                        }
+                        card::BatchFile::NotRead(status) => {
+                            (None, format!("SDK read failed: {status:#x}"))
+                        }
+                        card::BatchFile::TooLarge => (None, "Too large for a batch".into()),
+                    })
+                    .collect(),
+                receipt,
+            )),
+            _ => unreachable!("batch read response"),
+        }
+    }
+    /// Write many small files (path, bytes) the same way; each is read back from the
+    /// card and compared. Any failure stops the batch.
+    async fn card_copy_write_many(
+        &self,
+        capability: String,
+        copy: String,
+        files: Vec<(String, Vec<u8>)>,
+    ) -> PyResult<String> {
+        let (_, receipt) = self
+            .copy(capability, copy, Request::WriteMany { files })
+            .await?;
+        Ok(receipt)
+    }
+    /// `card_list` with fewer exchanges per entry; needs a copy profile.
+    async fn card_copy_list(
+        &self,
+        capability: String,
+        copy: String,
+        pattern: String,
+    ) -> PyResult<String> {
+        match self
+            .copy(capability, copy, Request::List { pattern })
+            .await?
+        {
+            (Response::Entries(entries), _) => {
+                serde_json::to_string(&entries).map_err(|e| PyRuntimeError::new_err(e.to_string()))
+            }
+            _ => unreachable!("list response"),
+        }
+    }
+    /// `card_directory` with fewer exchanges per entry; needs a copy profile.
+    async fn card_copy_directory(
+        &self,
+        capability: String,
+        copy: String,
+        path: String,
+    ) -> PyResult<String> {
+        match self
+            .copy(capability, copy, Request::ReadDirectory { path })
+            .await?
+        {
+            (Response::Directory(entries), _) => {
+                serde_json::to_string(&entries).map_err(|e| PyRuntimeError::new_err(e.to_string()))
+            }
+            _ => unreachable!("directory response"),
+        }
+    }
+    /// `card_delete` with fewer exchanges; needs a copy profile.
+    async fn card_copy_delete(
+        &self,
+        capability: String,
+        copy: String,
+        path: String,
+    ) -> PyResult<()> {
+        self.copy(capability, copy, Request::Delete { path })
+            .await?;
+        Ok(())
+    }
+    /// Delete single files by exact name with one borrow. Returns how many of them, from
+    /// the first on, are off the card, why the next one was refused, and the receipt.
+    async fn card_copy_delete_many(
+        &self,
+        capability: String,
+        copy: String,
+        paths: Vec<String>,
+    ) -> PyResult<(usize, String, String)> {
+        match self
+            .copy(capability, copy, Request::DeleteMany { paths })
+            .await?
+        {
+            (Response::Deleted { gone, refused }, receipt) => Ok((
+                gone,
+                refused
+                    .map(|status| format!("Card unlink failed: {status:#x}"))
+                    .unwrap_or_default(),
+                receipt,
+            )),
+            _ => unreachable!("batch delete response"),
+        }
     }
     async fn card_delete(&self, capability: String, path: String) -> PyResult<()> {
         self.card(profile(&capability)?, Request::Delete { path })

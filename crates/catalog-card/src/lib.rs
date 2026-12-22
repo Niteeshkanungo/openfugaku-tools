@@ -1,5 +1,5 @@
 //! Optional, located card access. A missing document means unavailable.
-use fujimod_catalog_bulk::CodeCheck;
+pub use fujimod_catalog_bulk::CodeCheck;
 use serde::{Deserialize, Serialize};
 
 pub const SCHEMA_URI: &str = "https://fujimod.com/schemas/card-files.generated.schema.json";

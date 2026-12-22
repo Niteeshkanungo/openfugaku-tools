@@ -1,14 +1,49 @@
 //! Existing code only: borrow a stock call request, allocate data RAM, and
 //! wait for the stock SDK's own callbacks. No executable bytes are uploaded.
+use super::copy::{CopyProfile, CopyReceipt, Heap};
 use super::*;
 use crate::ff80::{SessionState, commands::diagnostic::DiagnosticTag};
 use crate::operations::borrowed::BorrowedQueries;
 use fujimod_catalog_card::StockSdk;
 
+mod batch;
+
 const SENTINEL: u32 = 0x713ef11e;
 const REQUEST_BYTES: u32 = 36;
 const DATA_OFFSET: u32 = 512;
 const DATA_RESERVATION: u32 = DATA_OFFSET + 32;
+
+/// The camera's card task writes the completion words while they are being read. A word
+/// can then be part sentinel, part new (camera, 2026-12-22: status 0xf11e for 0).
+fn half_written(word: u32) -> bool {
+    let sentinel = SENTINEL.to_le_bytes();
+    word != SENTINEL
+        && word
+            .to_le_bytes()
+            .iter()
+            .zip(sentinel)
+            .any(|(a, b)| *a == b)
+}
+
+/// A number below `count` (a power of two): no repeat for `count` calls, neighbours in
+/// time far apart, and a start that differs between runs.
+fn request_number(count: u32) -> u32 {
+    use std::sync::{
+        OnceLock,
+        atomic::{AtomicU32, Ordering},
+    };
+    static START: OnceLock<u32> = OnceLock::new();
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let start = START.get_or_init(|| {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        now.map_or(0, |now| {
+            (now.as_micros() as u32).wrapping_mul(0x9e37_79b9) >> 8
+        })
+    });
+    let step = (count as u64 * 5 / 8) as u32 | 1;
+    let calls = NEXT.fetch_add(1, Ordering::Relaxed);
+    start.wrapping_add(calls.wrapping_mul(step)) % count
+}
 
 pub(super) struct Sdk<'a, 'p> {
     pub(super) host: Host<'a>,
@@ -30,12 +65,27 @@ pub(super) struct Sdk<'a, 'p> {
     request_state: Vec<u8>,
     /// Set by cleanup: from then on every call puts the original request area back.
     settled: bool,
+    /// File bytes per stock call: the profile's chunk, or the heap buffer of a copy.
+    chunk: u32,
+    copy: Option<&'p CopyProfile>,
+    /// `base` came from the heap, so `free` gives it back.
+    heap: bool,
+    /// The query slot stays borrowed between the calls of a batch.
+    held: bool,
+    pub(super) receipt: CopyReceipt,
 }
 impl Sdk<'_, '_> {
     /// One stock call. `output` asks for the dispatcher's 8-byte result; a caller that
     /// ignores it saves two commands (no priming write, no capture read).
     async fn call(&mut self, target: u32, args: &[u32], output: bool) -> Result<Vec<u8>> {
-        require(args.len() <= 6, "Too many stock call arguments")?;
+        if self.held && !output {
+            self.call_quiet(target, args).await?;
+            return Ok(Vec::new());
+        }
+        require(
+            args.len() <= 6 && !self.held,
+            "Too many stock call arguments, or a batch is open",
+        )?;
         let before = self.originals[0].1.clone();
         let state = self.request_state.clone();
         self.host.check(self.p.request, &state).await?;
@@ -121,7 +171,7 @@ impl Sdk<'_, '_> {
         };
         let padded = size.checked_add(31).ok_or(Error::AddressOverflow)? & !31;
         require(
-            address.is_multiple_of(32) && padded <= self.p.chunk_bytes,
+            address.is_multiple_of(32) && padded <= self.chunk,
             "Invalid owned E1 range",
         )?;
         let original = self.host.read(source, 8).await?;
@@ -129,11 +179,7 @@ impl Sdk<'_, '_> {
         let selected = words(&[address, padded]);
         self.host.write(source, &selected).await?;
         self.host.check(source, &selected).await?;
-        let result = self
-            .host
-            .session
-            .read_data(0, NonZeroU32::new(padded).ok_or(Error::InvalidLength)?)
-            .await;
+        let result = self.read_pieces(padded).await;
         if self.host.session.state() == SessionState::Ready {
             self.host.check(source, &selected).await?;
             self.host.write(source, &original).await?;
@@ -145,26 +191,212 @@ impl Sdk<'_, '_> {
             "E1 file bytes differ from the CPU control read",
         )?;
         raw.truncate(size as usize);
+        if self.copy.is_some() && size > 256 {
+            // The head was compared above; the tail shows that the whole block had
+            // left the CPU caches when E1 fetched it.
+            let tail = self.host.read(address + size - 256, 256).await?;
+            require(
+                raw.ends_with(&tail),
+                "E1 file bytes differ from the CPU control read",
+            )?;
+        }
         Ok(raw)
     }
 
-    async fn write_buffer(&mut self, address: u32, raw: &[u8]) -> Result<()> {
+    /// E1 from the published source: one transfer, or the copy profile's pieces.
+    async fn read_pieces(&mut self, padded: u32) -> Result<Vec<u8>> {
+        let piece = match self.copy {
+            Some(copy) => copy
+                .read_piece()
+                .min(self.host.session.max_reply_bytes().get()),
+            None => padded,
+        };
+        let began = Instant::now();
+        let mut raw = Vec::with_capacity(padded as usize);
+        while (raw.len() as u32) < padded {
+            let offset = raw.len() as u32;
+            let n = NonZeroU32::new(piece.min(padded - offset)).ok_or(Error::InvalidLength)?;
+            raw.extend(self.host.session.read_data(offset, n).await?);
+            self.receipt.e1_pieces += 1;
+        }
+        self.receipt.e1_us += began.elapsed().as_micros() as u64;
+        Ok(raw)
+    }
+
+    /// Returns true when the caches are already synchronized for the device.
+    async fn write_buffer(&mut self, address: u32, raw: &[u8]) -> Result<bool> {
+        if let Some((copy, cells)) = self
+            .copy
+            .and_then(|copy| copy.upload.as_ref().map(|cells| (copy, cells)))
+            // E0 costs about a dozen exchanges whatever the size.
+            && raw.len() as u64 > 16 * u64::from(self.host.limits.write.get())
+        {
+            // Discard dirty cached aliases before DMA, as below.
+            self.call(self.p.cache, &[], false).await?;
+            let began = Instant::now();
+            if self
+                .host
+                .upload_owned(cells, copy.piece_bytes, address, raw, self.chunk)
+                .await?
+            {
+                self.receipt.e0_us += began.elapsed().as_micros() as u64;
+                self.receipt.e0_pieces += (raw.len() as u32).div_ceil(copy.piece_bytes);
+                // The buffer as the CPU sees it, after the caches were synchronized. The
+                // stock driver copies the first and last packet of a piece with the CPU
+                // and lets DMA place the rest, so the middle window lies inside a piece.
+                self.call(self.p.cache, &[], false).await?;
+                let last = raw.len() - 256;
+                let piece = copy.piece_bytes as usize;
+                let middle = (raw.len() / 2 / piece * piece + 2048).min(last);
+                for at in [0, middle, last] {
+                    require(
+                        self.host.read(address + at as u32, 256).await? == raw[at..at + 256],
+                        "E0 file bytes differ from the CPU control read",
+                    )?;
+                }
+                return Ok(true);
+            }
+        }
+        if self.copy.is_some() {
+            self.receipt.cpu_written += raw.len() as u32;
+        }
         if self
             .host
             .io
             .as_ref()
-            .is_some_and(|io| io.admits_write(address, raw.len() as u32, self.p.chunk_bytes))
+            .is_some_and(|io| io.admits_write(address, raw.len() as u32, self.chunk))
         {
             // Discard dirty cached aliases before DMA. Afterward no CPU access
             // touches the payload until the existing post-transfer sync.
             self.call(self.p.cache, &[], false).await?;
         }
-        self.host
-            .write_owned(address, raw, self.p.chunk_bytes)
-            .await
+        self.host.write_owned(address, raw, self.chunk).await?;
+        Ok(false)
     }
 
-    async fn allocate(&mut self) -> Result<()> {
+    /// One block from the stock heap for a copy, or false when the heap cannot be
+    /// shown to have room (the caller then uses the pool). The dispatcher drops
+    /// return values, so the block is looked for in the heap, while other tasks go on
+    /// allocating and freeing between any two exchanges. Size words of earlier blocks stay
+    /// behind in free memory and look like live ones, so each request has its own size.
+    async fn allocate_heap(&mut self, heap: &Heap) -> Result<bool> {
+        let bytes = heap.buffer_bytes + DATA_RESERVATION + 8 * request_number(heap.sizes());
+        let chunk = (bytes + 11) & !7;
+        let mut tries = 0;
+        loop {
+            let top = self.host.word(heap.top_cell).await?;
+            if top.is_multiple_of(8)
+                && top >= heap.begin
+                && top - heap.begin < chunk
+                && u64::from(top) + u64::from(chunk) + u64::from(heap.reserve)
+                    <= u64::from(heap.end)
+            {
+                break;
+            }
+            // Something of another task may sit above the block just freed: it goes soon.
+            tries += 1;
+            if tries == 3 {
+                return Ok(false);
+            }
+            futures_timer::Delay::new(Duration::from_millis(20)).await;
+        }
+        self.call(heap.malloc, &[bytes], false).await?;
+        let mut top = 0;
+        for near in [true, true, true, true, false] {
+            top = self.host.word(heap.top_cell).await?;
+            // The block fits below the top from now on, or there is none.
+            if top < heap.begin || top - heap.begin < chunk {
+                return Ok(false);
+            }
+            if let Some(at) = self.find_heap_block(heap, chunk, top, near).await? {
+                self.base = Some(at + 8);
+                self.heap = true;
+                self.chunk = heap.buffer_bytes;
+                return Ok(true);
+            }
+        }
+        Err(fail(format!(
+            "The copy buffer was not found in the heap (top {top:#x}); it stays allocated until a restart"
+        )))
+    }
+
+    /// The chunk with this request's size below the new top. The heap in use before was
+    /// smaller than the request, so no free bin could hold it: it was cut at the top.
+    /// Usually it ends right there; what other tasks allocated since then lies above it.
+    async fn find_heap_block(
+        &mut self,
+        heap: &Heap,
+        chunk: u32,
+        top: u32,
+        near: bool,
+    ) -> Result<Option<u32>> {
+        let last = top - chunk;
+        let begin = (heap.begin + 7) & !7;
+        let low = if near {
+            last.saturating_sub(4096).max(begin)
+        } else {
+            begin
+        };
+        let mut high = last + 8;
+        let mut found: Option<(u32, u32, u32)> = None;
+        while high > found.map_or(low, |(at, ..)| at.saturating_sub(1024).max(begin)) {
+            let from = high.saturating_sub(256).max(begin);
+            let raw = self.host.read(from, high - from).await?;
+            for offset in (0..high - from).step_by(8).rev() {
+                let at = from + offset;
+                let head = u32_at(&raw, offset as usize + 4);
+                if head & !3 != chunk {
+                    continue;
+                }
+                // A word left behind can lie above the block's own, inside the block, or
+                // below it. Never guess between two: a lost block costs speed, a wrong
+                // one the heap.
+                if found.is_some() {
+                    return Ok(None);
+                }
+                found = Some((at, head, u32_at(&raw, offset as usize)));
+            }
+            high = from;
+        }
+        Ok(match found {
+            Some((at, head, before)) if self.is_live_chunk(heap, at, head, before).await? => {
+                Some(at)
+            }
+            _ => None,
+        })
+    }
+
+    /// The bookkeeping around a block in use: the size word behind it says so, and its
+    /// own says whether the chunk before it is in use, or free with the size noted here.
+    async fn is_live_chunk(
+        &mut self,
+        heap: &Heap,
+        at: u32,
+        head: u32,
+        before: u32,
+    ) -> Result<bool> {
+        let behind = at + (head & !3);
+        let next = self.host.word(behind + 4).await?;
+        let size = next & !3;
+        if next & 1 == 0 || size < 16 || size > heap.end.saturating_sub(behind) {
+            return Ok(false);
+        }
+        match head & 3 {
+            1 => Ok(true),
+            0 if before >= 16 && before.is_multiple_of(8) && before <= at - heap.begin => {
+                Ok(self.host.word(at - before + 4).await? == before | 1)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    async fn allocate(&mut self, bulk: bool) -> Result<()> {
+        if bulk
+            && let Some(heap) = self.copy.and_then(|copy| copy.heap.as_ref())
+            && self.allocate_heap(heap).await?
+        {
+            return Ok(());
+        }
         self.host.put(self.p.error, SENTINEL).await?;
         let result = self
             .call(
@@ -205,6 +437,7 @@ impl Sdk<'_, '_> {
             self.host.put(self.p.value, SENTINEL).await?;
         }
         self.pending = true;
+        self.receipt.file_calls += 1;
         self.call(target, args, false).await?;
         Ok(())
     }
@@ -224,8 +457,17 @@ impl Sdk<'_, '_> {
     }
     async fn completion(&mut self, value_required: bool) -> Result<(u32, u32)> {
         let deadline = Instant::now() + Duration::from_secs(30);
+        let mut polls = 0;
+        let mut before = None;
         loop {
             let (status, value) = self.status_and_value().await?;
+            if (half_written(status) || value_required && half_written(value))
+                && before != Some((status, value))
+            {
+                // Read again at once; the same words twice are what the camera means.
+                before = Some((status, value));
+                continue;
+            }
             if status != SENTINEL && (!value_required || status != 0 || value != SENTINEL) {
                 self.pending = false;
                 return Ok((status, value));
@@ -234,14 +476,30 @@ impl Sdk<'_, '_> {
                 self.host.session.invalidate_completion();
                 return Err(fail("SDK callback completion unknown; retain RAM"));
             }
-            futures_timer::Delay::new(Duration::from_millis(10)).await;
+            let delay = match self.copy {
+                Some(_) => copy::poll_delay(polls),
+                None => Duration::from_millis(10),
+            };
+            polls += 1;
+            self.receipt.polls += 1;
+            if !delay.is_zero() {
+                futures_timer::Delay::new(delay).await;
+            }
         }
     }
     async fn io(&mut self, target: u32, args: &[u32], value_required: bool) -> Result<(u32, u32)> {
         let mut arguments = vec![self.p.completion];
         arguments.extend(args);
-        self.start(target, &arguments, value_required).await?;
-        self.completion(value_required).await
+        let began = Instant::now();
+        let result = if self.held {
+            self.run_held(Vec::new(), target, &arguments, value_required)
+                .await
+        } else {
+            self.start(target, &arguments, value_required).await?;
+            self.completion(value_required).await
+        };
+        self.receipt.file_us += began.elapsed().as_micros() as u64;
+        result
     }
     async fn path(&mut self, path: &str) -> Result<()> {
         self.host
@@ -300,6 +558,12 @@ impl Sdk<'_, '_> {
         Ok(())
     }
     async fn scan(&mut self, pattern: &str, directories: bool) -> Result<Vec<DirectoryEntry>> {
+        let began = Instant::now();
+        let entries = self.scan_all(pattern, directories).await;
+        self.receipt.scan_us += began.elapsed().as_micros() as u64;
+        entries
+    }
+    async fn scan_all(&mut self, pattern: &str, directories: bool) -> Result<Vec<DirectoryEntry>> {
         self.close().await?;
         require(
             !self.cursor && self.handle.is_none(),
@@ -336,9 +600,13 @@ impl Sdk<'_, '_> {
             let mut block = payload.clone();
             block.extend_from_slice(&[0; 4]);
             block.extend_from_slice(&command);
-            self.host.write(base + 64, &block).await?;
-            self.start(self.p.send, &[base + 128], false).await?;
-            let (status, _) = self.completion(false).await?;
+            let status = if self.held {
+                self.scan_held(base + 64, block, base + 128).await?
+            } else {
+                self.host.write(base + 64, &block).await?;
+                self.start(self.p.send, &[base + 128], false).await?;
+                self.completion(false).await?.0
+            };
             if status != 0 {
                 require(
                     status == self.p.end_of_directory_status,
@@ -453,7 +721,7 @@ impl Sdk<'_, '_> {
                 self.seek(offset).await?;
                 let mut data = Vec::with_capacity(size as usize);
                 while data.len() < size as usize {
-                    let count = self.p.chunk_bytes.min(size - data.len() as u32);
+                    let count = self.chunk.min(size - data.len() as u32);
                     let buffer = self.buffer()?;
                     let (status, n) = self
                         .io(
@@ -477,10 +745,11 @@ impl Sdk<'_, '_> {
             Request::WriteAt { path, offset, data } => {
                 self.open(&path, 2).await?;
                 self.seek(offset).await?;
-                for raw in data.chunks(self.p.chunk_bytes as usize) {
+                for raw in data.chunks(self.chunk as usize) {
                     let buffer = self.buffer()?;
-                    self.write_buffer(buffer, raw).await?;
-                    self.call(self.p.cache, &[], false).await?;
+                    if !self.write_buffer(buffer, raw).await? {
+                        self.call(self.p.cache, &[], false).await?;
+                    }
                     let (status, n) = self
                         .io(
                             self.p.write,
@@ -519,12 +788,12 @@ impl Sdk<'_, '_> {
                 // The X-T4 2.12 stock read returns a nonzero status, not a zero count, when it is called at the end
                 // of a file whose size is an exact multiple of the chunk (emulator, 2026-12-02). An error at a chunk
                 // boundary is therefore accepted as the end only if the directory entry confirms the size read.
-                let mut boundary_error = false;
+                let mut boundary_error = None;
                 loop {
                     let size = match expected_bytes {
                         // Known size: ask for exactly what is missing; no probe past the end.
-                        Some(expected) => self.p.chunk_bytes.min(expected - data.len() as u32),
-                        None => self.p.chunk_bytes.min(
+                        Some(expected) => self.chunk.min(expected - data.len() as u32),
+                        None => self.chunk.min(
                             max_bytes
                                 .saturating_sub(data.len() as u32)
                                 .saturating_add(1),
@@ -538,17 +807,22 @@ impl Sdk<'_, '_> {
                             true,
                         )
                         .await?;
+                    // The same goes for the very first read of an empty file; the copy path accepts that too.
                     if expected_bytes.is_none()
                         && status != 0
-                        && !data.is_empty()
-                        && data.len() % self.p.chunk_bytes as usize == 0
+                        && (!data.is_empty() || self.copy.is_some())
+                        && data.len() % self.chunk as usize == 0
                     {
-                        boundary_error = true;
+                        boundary_error = Some(status);
                         break;
                     }
                     require(
                         status == 0 && n <= size,
-                        "SDK read failed or returned an invalid count",
+                        &format!(
+                            "SDK read failed or returned an invalid count (status {status:#x}, \
+                             {n} of {size} bytes at {})",
+                            data.len()
+                        ),
                     )?;
                     require(
                         data.len() as u64 + u64::from(n) <= u64::from(max_bytes),
@@ -574,21 +848,25 @@ impl Sdk<'_, '_> {
                     }
                 }
                 self.close().await?;
-                if boundary_error {
+                if let Some(status) = boundary_error {
                     let entries = self.scan(&path, false).await?;
                     require(
                         entries.len() == 1 && entries[0].bytes as usize == data.len(),
-                        "SDK read failed or returned an invalid count",
+                        &format!(
+                            "SDK read failed or returned an invalid count (status {status:#x} at {})",
+                            data.len()
+                        ),
                     )?;
                 }
                 Ok(Response::Bytes(data))
             }
             Request::Write { path, data } => {
                 self.open(&path, 1).await?;
-                for raw in data.chunks(self.p.chunk_bytes as usize) {
+                for raw in data.chunks(self.chunk as usize) {
                     let buffer = self.buffer()?;
-                    self.write_buffer(buffer, raw).await?;
-                    self.call(self.p.cache, &[], false).await?;
+                    if !self.write_buffer(buffer, raw).await? {
+                        self.call(self.p.cache, &[], false).await?;
+                    }
                     let (status, n) = self
                         .io(
                             self.p.write,
@@ -604,15 +882,54 @@ impl Sdk<'_, '_> {
                 self.close().await?;
                 Ok(Response::Done)
             }
+            Request::ReadMany { files } => Ok(Response::Files(self.read_many(&files).await?)),
+            Request::WriteMany { files } => {
+                self.write_many(&files).await?;
+                Ok(Response::Done)
+            }
+            Request::DeleteMany { paths } => self.delete_many(&paths).await,
         }
     }
     pub(super) async fn cleanup(&mut self) -> Result<()> {
+        let result = self.give_back().await;
+        if result.is_err() && self.held && self.host.session.state() == SessionState::Ready {
+            // Whatever went wrong, the firmware gets its query slot back.
+            self.release().await?;
+        }
+        result
+    }
+    async fn give_back(&mut self) -> Result<()> {
+        if self.host.session.state() == SessionState::Ready && !self.idle() {
+            // The buffer stays with an uncertain call; the query slot need not.
+            self.release().await?;
+        }
         require(
             self.host.session.state() == SessionState::Ready && !self.pending && !self.cursor,
             "Uncertain card operation; retain RAM",
         )?;
         self.settled = true;
-        self.close().await?;
+        let closed = self.close().await;
+        if closed.is_err() {
+            if self.host.session.state() != SessionState::Ready || self.pending {
+                return closed;
+            }
+            // The close came back and was refused, so no transfer is under way: report
+            // it, but give everything else back first.
+            self.handle = None;
+            self.active = None;
+            self.position = None;
+        }
+        if let Some(base) = self.base
+            && self.heap
+        {
+            let heap = self
+                .copy
+                .and_then(|copy| copy.heap.as_ref())
+                .expect("heap block");
+            self.call(heap.free, &[base], false).await?;
+            self.base = None;
+            self.heap = false;
+        }
         if let Some(base) = self.base {
             self.host.put(self.p.error, SENTINEL).await?;
             self.call(self.p.release, &[self.pool, base], false).await?;
@@ -622,6 +939,7 @@ impl Sdk<'_, '_> {
             )?;
             self.base = None;
         }
+        self.release().await?;
         let mut written = Vec::new();
         for (index, (address, raw)) in self.originals.clone().into_iter().enumerate() {
             // The request area is normally already original; reading it first
@@ -650,11 +968,17 @@ impl Sdk<'_, '_> {
                 Sha256::digest(self.host.read(self.table, self.p.table_bytes).await?)
             ) == self.p.table_sha256,
             "Service callbacks were not restored",
-        )
+        )?;
+        closed
     }
 }
 
-pub(super) async fn prepare<'a, 'p>(mut host: Host<'a>, p: &'p StockSdk) -> Result<Sdk<'a, 'p>> {
+pub(super) async fn prepare<'a, 'p>(
+    mut host: Host<'a>,
+    p: &'p StockSdk,
+    copy: Option<&'p CopyProfile>,
+    bulk: bool,
+) -> Result<Sdk<'a, 'p>> {
     require(
         p.chunk_bytes > 0
             && p.chunk_bytes <= 1024 * 1024
@@ -739,8 +1063,17 @@ pub(super) async fn prepare<'a, 'p>(mut host: Host<'a>, p: &'p StockSdk) -> Resu
         outputs: None,
         request_state: originals_request,
         settled: false,
+        chunk: p.chunk_bytes,
+        copy,
+        heap: false,
+        held: false,
+        receipt: CopyReceipt::default(),
     };
-    if let Err(error) = sdk.allocate().await {
+    let ready = match sdk.allocate(bulk).await {
+        Ok(()) if copy.is_some() => sdk.hold().await,
+        allocated => allocated,
+    };
+    if let Err(error) = ready {
         return match sdk.cleanup().await {
             Ok(()) => Err(error),
             Err(cleanup) => {
@@ -752,10 +1085,27 @@ pub(super) async fn prepare<'a, 'p>(mut host: Host<'a>, p: &'p StockSdk) -> Resu
     Ok(sdk)
 }
 
-pub(super) async fn execute(host: Host<'_>, p: &StockSdk, request: Request) -> Result<Response> {
-    let mut sdk = prepare(host, p).await?;
+pub(super) async fn execute(
+    host: Host<'_>,
+    p: &StockSdk,
+    copy: Option<&CopyProfile>,
+    request: Request,
+    receipt: &mut CopyReceipt,
+) -> Result<Response> {
+    // Listing and deleting move no file bytes: the plain pool block serves them.
+    let bulk = !matches!(
+        request,
+        Request::List { .. }
+            | Request::ReadDirectory { .. }
+            | Request::Delete { .. }
+            | Request::DeleteMany { .. }
+    );
+    let mut sdk = prepare(host, p, copy, bulk).await?;
+    sdk.receipt.heap = sdk.heap;
+    sdk.receipt.buffer_bytes = sdk.chunk;
     let result = sdk.transfer(request).await;
     let cleanup = sdk.cleanup().await;
+    *receipt = sdk.receipt.clone();
     match (result, cleanup) {
         (Ok(value), Ok(())) => Ok(value),
         (Err(error), Ok(())) => Err(error),
@@ -772,7 +1122,9 @@ pub(super) async fn execute(host: Host<'_>, p: &StockSdk, request: Request) -> R
 fn table_bytes_word(raw: &[u8], offset: u32) -> Result<u32> {
     // the slot must lie inside the hashed table bytes (a profile with it outside would otherwise panic here)
     require(
-        (offset as usize).checked_add(4).is_some_and(|end| end <= raw.len()),
+        (offset as usize)
+            .checked_add(4)
+            .is_some_and(|end| end <= raw.len()),
         "Query callback outside the hashed table",
     )?;
     Ok(u32_at(raw, offset as usize))
