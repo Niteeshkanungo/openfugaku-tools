@@ -207,6 +207,34 @@
             "findings": [
               {
                 "addresses": [
+                  371920,
+                  372004,
+                  372068,
+                  372132,
+                  372180,
+                  372208,
+                  372244
+                ],
+                "kind": "code-constant",
+                "matches": 7
+              },
+              {
+                "addresses": [
+                  371920,
+                  371936,
+                  371952,
+                  371968,
+                  372004,
+                  372068,
+                  372132,
+                  372180
+                ],
+                "kind": "code-page",
+                "matches": 13,
+                "value": 4294180864
+              },
+              {
+                "addresses": [
                   24082696,
                   24082960,
                   41146864,
@@ -228,6 +256,17 @@
                 ],
                 "kind": "data-page",
                 "matches": 43,
+                "value": 4294180864
+              },
+              {
+                "addresses": [
+                  372344
+                ],
+                "bound": 11,
+                "entry": 4294180880,
+                "kind": "driver-table",
+                "matches": 1,
+                "stride": 4,
                 "value": 4294180864
               }
             ],
@@ -3295,6 +3334,20 @@
               },
               {
                 "addresses": [
+                  66366804,
+                  66366868,
+                  66366932,
+                  66366996,
+                  66367060,
+                  66367316,
+                  66367380,
+                  66367444
+                ],
+                "kind": "data-table",
+                "matches": 110
+              },
+              {
+                "addresses": [
                   22740352,
                   22740368,
                   22740644,
@@ -3305,7 +3358,7 @@
                   22740664
                 ],
                 "kind": "data-page",
-                "matches": 21,
+                "matches": 131,
                 "value": 4294213632
               }
             ],
@@ -3835,7 +3888,7 @@
                   22712928
                 ],
                 "kind": "data-page",
-                "matches": 192,
+                "matches": 198,
                 "value": 4294242304
               }
             ],
@@ -4258,10 +4311,11 @@
                   41148424,
                   41162972,
                   41165512,
-                  41560776
+                  41560776,
+                  63574716
                 ],
                 "kind": "data-table",
-                "matches": 7
+                "matches": 42
               },
               {
                 "addresses": [
@@ -4275,7 +4329,7 @@
                   22706484
                 ],
                 "kind": "data-page",
-                "matches": 53,
+                "matches": 89,
                 "value": 4294246400
               }
             ],
@@ -5258,6 +5312,504 @@
         ],
         "lines": []
       }
+    },
+    "block-fff6e000": {
+      "base": 4294369280,
+      "evidence": {
+        "base": [
+          {
+            "findings": [
+              {
+                "addresses": [
+                  18756424,
+                  18756580,
+                  18757044
+                ],
+                "kind": "code-constant",
+                "matches": 3
+              },
+              {
+                "addresses": [
+                  18756424,
+                  18756464,
+                  18756548,
+                  18756580,
+                  18756616,
+                  18757044,
+                  18757152,
+                  18757252
+                ],
+                "kind": "code-page",
+                "matches": 30,
+                "value": 4294369280
+              },
+              {
+                "addresses": [
+                  42854120
+                ],
+                "kind": "data-table",
+                "matches": 1
+              },
+              {
+                "addresses": [
+                  42854120,
+                  42854124
+                ],
+                "kind": "data-page",
+                "matches": 2,
+                "value": 4294369280
+              }
+            ],
+            "firmware": "gfx100s-213"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
+                  17397856,
+                  17398012,
+                  17398476
+                ],
+                "kind": "code-constant",
+                "matches": 3
+              },
+              {
+                "addresses": [
+                  17397856,
+                  17397896,
+                  17397980,
+                  17398012,
+                  17398048,
+                  17398476,
+                  17398584,
+                  17398684
+                ],
+                "kind": "code-page",
+                "matches": 30,
+                "value": 4294369280
+              },
+              {
+                "addresses": [
+                  37490168
+                ],
+                "kind": "data-table",
+                "matches": 1
+              },
+              {
+                "addresses": [
+                  37490168,
+                  37490172
+                ],
+                "kind": "data-page",
+                "matches": 2,
+                "value": 4294369280
+              }
+            ],
+            "firmware": "x100v-301"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
+                  18663140,
+                  18663296,
+                  18663760
+                ],
+                "kind": "code-constant",
+                "matches": 3
+              },
+              {
+                "addresses": [
+                  18663140,
+                  18663180,
+                  18663264,
+                  18663296,
+                  18663332,
+                  18663760,
+                  18663868,
+                  18663968
+                ],
+                "kind": "code-page",
+                "matches": 30,
+                "value": 4294369280
+              },
+              {
+                "addresses": [
+                  40079360
+                ],
+                "kind": "data-table",
+                "matches": 1
+              },
+              {
+                "addresses": [
+                  40079360,
+                  40079364
+                ],
+                "kind": "data-page",
+                "matches": 2,
+                "value": 4294369280
+              }
+            ],
+            "firmware": "xe4-201"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
+                  17391256,
+                  17391412,
+                  17391876
+                ],
+                "kind": "code-constant",
+                "matches": 3
+              },
+              {
+                "addresses": [
+                  17391256,
+                  17391296,
+                  17391380,
+                  17391412,
+                  17391448,
+                  17391876,
+                  17391984,
+                  17392084
+                ],
+                "kind": "code-page",
+                "matches": 30,
+                "value": 4294369280
+              },
+              {
+                "addresses": [
+                  38910612
+                ],
+                "kind": "data-table",
+                "matches": 1
+              },
+              {
+                "addresses": [
+                  38910612,
+                  38910616
+                ],
+                "kind": "data-page",
+                "matches": 2,
+                "value": 4294369280
+              }
+            ],
+            "firmware": "xpro3-200"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
+                  18712880,
+                  18713036,
+                  18713500
+                ],
+                "kind": "code-constant",
+                "matches": 3
+              },
+              {
+                "addresses": [
+                  18712880,
+                  18712920,
+                  18713004,
+                  18713036,
+                  18713072,
+                  18713500,
+                  18713608,
+                  18713708
+                ],
+                "kind": "code-page",
+                "matches": 30,
+                "value": 4294369280
+              },
+              {
+                "addresses": [
+                  41561736
+                ],
+                "kind": "data-table",
+                "matches": 1
+              },
+              {
+                "addresses": [
+                  41561736,
+                  41561740
+                ],
+                "kind": "data-page",
+                "matches": 2,
+                "value": 4294369280
+              }
+            ],
+            "firmware": "xs10-311"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
+                  17273928,
+                  17274084,
+                  17274548
+                ],
+                "kind": "code-constant",
+                "matches": 3
+              },
+              {
+                "addresses": [
+                  17273928,
+                  17273968,
+                  17274052,
+                  17274084,
+                  17274120,
+                  17274548,
+                  17274656,
+                  17274756
+                ],
+                "kind": "code-page",
+                "matches": 30,
+                "value": 4294369280
+              },
+              {
+                "addresses": [
+                  36792868
+                ],
+                "kind": "data-table",
+                "matches": 1
+              },
+              {
+                "addresses": [
+                  36792868,
+                  36792872
+                ],
+                "kind": "data-page",
+                "matches": 2,
+                "value": 4294369280
+              }
+            ],
+            "firmware": "xt3-511"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
+                  17249328,
+                  17249484,
+                  17249948
+                ],
+                "kind": "code-constant",
+                "matches": 3
+              },
+              {
+                "addresses": [
+                  17249328,
+                  17249368,
+                  17249452,
+                  17249484,
+                  17249520,
+                  17249948,
+                  17250056,
+                  17250156
+                ],
+                "kind": "code-page",
+                "matches": 30,
+                "value": 4294369280
+              },
+              {
+                "addresses": [
+                  35969244
+                ],
+                "kind": "data-table",
+                "matches": 1
+              },
+              {
+                "addresses": [
+                  35969244,
+                  35969248
+                ],
+                "kind": "data-page",
+                "matches": 2,
+                "value": 4294369280
+              }
+            ],
+            "firmware": "xt30-201"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
+                  18670232,
+                  18670388,
+                  18670852
+                ],
+                "kind": "code-constant",
+                "matches": 3
+              },
+              {
+                "addresses": [
+                  18670232,
+                  18670272,
+                  18670356,
+                  18670388,
+                  18670424,
+                  18670852,
+                  18670960,
+                  18671060
+                ],
+                "kind": "code-page",
+                "matches": 30,
+                "value": 4294369280
+              },
+              {
+                "addresses": [
+                  40747328
+                ],
+                "kind": "data-table",
+                "matches": 1
+              },
+              {
+                "addresses": [
+                  40747328,
+                  40747332
+                ],
+                "kind": "data-page",
+                "matches": 2,
+                "value": 4294369280
+              }
+            ],
+            "firmware": "xt30ii-204"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
+                  18527952,
+                  18528108,
+                  18528572
+                ],
+                "kind": "code-constant",
+                "matches": 3
+              },
+              {
+                "addresses": [
+                  18527952,
+                  18527992,
+                  18528076,
+                  18528108,
+                  18528144,
+                  18528572,
+                  18528680,
+                  18528780
+                ],
+                "kind": "code-page",
+                "matches": 30,
+                "value": 4294369280
+              },
+              {
+                "addresses": [
+                  40894248
+                ],
+                "kind": "data-table",
+                "matches": 1
+              },
+              {
+                "addresses": [
+                  40894248,
+                  40894252
+                ],
+                "kind": "data-page",
+                "matches": 2,
+                "value": 4294369280
+              }
+            ],
+            "firmware": "xt4-212"
+          }
+        ],
+        "lines": [
+          {
+            "byte_table": null,
+            "descriptor": 83,
+            "firmware": "gfx100s-213",
+            "function": 18759128,
+            "line": 105,
+            "row": 22712028,
+            "site": 18759256
+          },
+          {
+            "byte_table": null,
+            "descriptor": 83,
+            "firmware": "x100v-301",
+            "function": 17400560,
+            "line": 105,
+            "row": 20973380,
+            "site": 17400688
+          },
+          {
+            "byte_table": null,
+            "descriptor": 83,
+            "firmware": "xe4-201",
+            "function": 18665844,
+            "line": 105,
+            "row": 22449108,
+            "site": 18665972
+          },
+          {
+            "byte_table": null,
+            "descriptor": 83,
+            "firmware": "xpro3-200",
+            "function": 17393960,
+            "line": 105,
+            "row": 21206792,
+            "site": 17394088
+          },
+          {
+            "byte_table": null,
+            "descriptor": 83,
+            "firmware": "xs10-311",
+            "function": 18715584,
+            "line": 105,
+            "row": 22725436,
+            "site": 18715712
+          },
+          {
+            "byte_table": null,
+            "descriptor": 81,
+            "firmware": "xt3-511",
+            "function": 17276632,
+            "line": 105,
+            "row": 20867428,
+            "site": 17276760
+          },
+          {
+            "byte_table": null,
+            "descriptor": 81,
+            "firmware": "xt30-201",
+            "function": 17252032,
+            "line": 105,
+            "row": 20672676,
+            "site": 17252160
+          },
+          {
+            "byte_table": null,
+            "descriptor": 83,
+            "firmware": "xt30ii-204",
+            "function": 18672936,
+            "line": 105,
+            "row": 22478248,
+            "site": 18673064
+          },
+          {
+            "byte_table": null,
+            "descriptor": 83,
+            "firmware": "xt4-212",
+            "function": 18530656,
+            "line": 105,
+            "row": 22559724,
+            "site": 18530784
+          }
+        ]
+      },
+      "lines": [
+        105
+      ]
     },
     "block-fff71000": {
       "base": 4294381568,
@@ -7094,17 +7646,17 @@
             "findings": [
               {
                 "addresses": [
+                  14958976,
+                  16007552,
                   22424896,
                   22425936,
                   22426824,
                   22426968,
                   22427500,
-                  22428976,
-                  22429048,
-                  22435708
+                  22428976
                 ],
                 "kind": "data-page",
-                "matches": 120,
+                "matches": 122,
                 "value": 4294176768
               }
             ],
@@ -7144,7 +7696,7 @@
                   22705240
                 ],
                 "kind": "data-page",
-                "matches": 122,
+                "matches": 123,
                 "value": 4294176768
               }
             ],
@@ -13763,6 +14315,39 @@
             "findings": [
               {
                 "addresses": [
+                  366268,
+                  366320
+                ],
+                "kind": "code-constant",
+                "matches": 2
+              },
+              {
+                "addresses": [
+                  366268,
+                  366320
+                ],
+                "kind": "code-page",
+                "matches": 2,
+                "value": 4294164480
+              },
+              {
+                "addresses": [
+                  368432
+                ],
+                "bound": 15,
+                "entry": 4294164496,
+                "kind": "driver-table",
+                "matches": 1,
+                "stride": 4,
+                "value": 4294164480
+              }
+            ],
+            "firmware": "xs10-311"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
                   366172,
                   366224
                 ],
@@ -15417,6 +16002,68 @@
               }
             ],
             "firmware": "xpro3-200"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
+                  366176,
+                  366196,
+                  366216,
+                  366892,
+                  367004,
+                  367116
+                ],
+                "kind": "code-page",
+                "matches": 6,
+                "value": 4294164736
+              },
+              {
+                "addresses": [
+                  366788
+                ],
+                "bound": 15,
+                "entry": 4294164736,
+                "kind": "driver-table",
+                "matches": 1,
+                "stride": 16,
+                "value": 4294164736
+              },
+              {
+                "addresses": [
+                  366900
+                ],
+                "bound": 15,
+                "entry": 4294164740,
+                "kind": "driver-table",
+                "matches": 1,
+                "stride": 16,
+                "value": 4294164736
+              },
+              {
+                "addresses": [
+                  367012
+                ],
+                "bound": 15,
+                "entry": 4294164744,
+                "kind": "driver-table",
+                "matches": 1,
+                "stride": 16,
+                "value": 4294164736
+              },
+              {
+                "addresses": [
+                  367124
+                ],
+                "bound": 15,
+                "entry": 4294164748,
+                "kind": "driver-table",
+                "matches": 1,
+                "stride": 16,
+                "value": 4294164736
+              }
+            ],
+            "firmware": "xs10-311"
           },
           {
             "findings": [
@@ -19312,7 +19959,7 @@
                   40423684
                 ],
                 "kind": "data-table",
-                "matches": 106
+                "matches": 109
               }
             ],
             "firmware": "xs10-311"
@@ -19454,17 +20101,17 @@
               },
               {
                 "addresses": [
+                  14958064,
+                  14958120,
+                  16006640,
+                  16006696,
                   22443912,
                   22558760,
                   23179168,
-                  38672124,
-                  38673592,
-                  39444820,
-                  39619388,
-                  39619436
+                  38672124
                 ],
                 "kind": "data-page",
-                "matches": 12,
+                "matches": 16,
                 "value": 4294909952
               }
             ],
@@ -19505,6 +20152,15 @@
             "findings": [
               {
                 "addresses": [
+                  371688,
+                  371720
+                ],
+                "kind": "code-page",
+                "matches": 2,
+                "value": 4294909952
+              },
+              {
+                "addresses": [
                   14958056,
                   14958112,
                   16006632,
@@ -19515,7 +20171,7 @@
                   23056044
                 ],
                 "kind": "data-page",
-                "matches": 19,
+                "matches": 20,
                 "value": 4294909952
               }
             ],
@@ -19693,6 +20349,8 @@
               },
               {
                 "addresses": [
+                  14958616,
+                  16007192,
                   22443620,
                   22443632,
                   22443852,
@@ -19701,7 +20359,7 @@
                   38673604
                 ],
                 "kind": "data-page",
-                "matches": 6,
+                "matches": 8,
                 "value": 4294905856
               },
               {
@@ -19782,6 +20440,21 @@
             "findings": [
               {
                 "addresses": [
+                  359396,
+                  371344,
+                  371524,
+                  371532,
+                  371564,
+                  371576,
+                  371628,
+                  371636
+                ],
+                "kind": "code-page",
+                "matches": 8,
+                "value": 4294905856
+              },
+              {
+                "addresses": [
                   22719964,
                   22720244
                 ],
@@ -19800,7 +20473,25 @@
                   22720244
                 ],
                 "kind": "data-page",
-                "matches": 10,
+                "matches": 13,
+                "value": 4294905856
+              },
+              {
+                "addresses": [
+                  370948
+                ],
+                "kind": "cbar-arithmetic",
+                "matches": 1,
+                "offset": 256,
+                "value": 4294905856
+              },
+              {
+                "addresses": [
+                  371012
+                ],
+                "kind": "cbar-arithmetic",
+                "matches": 1,
+                "offset": 384,
                 "value": 4294905856
               }
             ],
@@ -20989,10 +21680,11 @@
                   41163800,
                   41168788,
                   41171112,
-                  41561756
+                  41561756,
+                  65096936
                 ],
                 "kind": "data-table",
-                "matches": 7
+                "matches": 8
               },
               {
                 "addresses": [
@@ -21006,7 +21698,7 @@
                   22709692
                 ],
                 "kind": "data-page",
-                "matches": 46,
+                "matches": 47,
                 "value": 4294377472
               }
             ],
@@ -21406,6 +22098,41 @@
               }
             ],
             "firmware": "xpro3-200"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
+                  369656,
+                  369708
+                ],
+                "kind": "code-constant",
+                "matches": 2
+              },
+              {
+                "addresses": [
+                  369772
+                ],
+                "bound": 7,
+                "entry": 4294165264,
+                "kind": "driver-table",
+                "matches": 1,
+                "stride": 8,
+                "value": 4294165248
+              },
+              {
+                "addresses": [
+                  369972
+                ],
+                "bound": 7,
+                "entry": 4294165268,
+                "kind": "driver-table",
+                "matches": 1,
+                "stride": 8,
+                "value": 4294165248
+              }
+            ],
+            "firmware": "xs10-311"
           },
           {
             "findings": [
@@ -22151,6 +22878,14 @@
             "line": 64,
             "row": 22724732,
             "site": 18670644
+          },
+          {
+            "bank": 4294905856,
+            "firmware": "xs10-311",
+            "function": 363204,
+            "line": 64,
+            "offset": 256,
+            "site": 363256
           },
           {
             "byte_table": 20861508,
@@ -23116,7 +23851,7 @@
                   22704836
                 ],
                 "kind": "data-page",
-                "matches": 109,
+                "matches": 143,
                 "value": 4294574080
               }
             ],
@@ -26459,7 +27194,7 @@
                   22709236
                 ],
                 "kind": "data-table",
-                "matches": 57
+                "matches": 78
               },
               {
                 "addresses": [
@@ -26473,7 +27208,7 @@
                   22702636
                 ],
                 "kind": "data-page",
-                "matches": 203,
+                "matches": 235,
                 "value": 4294705152
               }
             ],
@@ -26892,6 +27627,21 @@
             "findings": [
               {
                 "addresses": [
+                  367244,
+                  367280,
+                  369204
+                ],
+                "kind": "code-page",
+                "matches": 3,
+                "value": 4294164560
+              }
+            ],
+            "firmware": "xs10-311"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
                   367148,
                   367184,
                   369108
@@ -26957,6 +27707,22 @@
               }
             ],
             "firmware": "xpro3-200"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
+                  367196
+                ],
+                "bound": 15,
+                "entry": 4294164992,
+                "kind": "driver-table",
+                "matches": 1,
+                "stride": 4,
+                "value": 4294164992
+              }
+            ],
+            "firmware": "xs10-311"
           },
           {
             "findings": [
@@ -27042,17 +27808,17 @@
             "findings": [
               {
                 "addresses": [
+                  14958976,
+                  16007552,
                   22424896,
                   22425936,
                   22426824,
                   22426968,
                   22427500,
-                  22428976,
-                  22429048,
-                  22435708
+                  22428976
                 ],
                 "kind": "data-page",
-                "matches": 120,
+                "matches": 122,
                 "value": 4294176768
               }
             ],
@@ -27092,7 +27858,7 @@
                   22705240
                 ],
                 "kind": "data-page",
-                "matches": 122,
+                "matches": 123,
                 "value": 4294176768
               }
             ],
@@ -28079,6 +28845,410 @@
         "lines": []
       }
     },
+    "register-storage-fff59000": {
+      "base": 4294283264,
+      "evidence": {
+        "base": [
+          {
+            "findings": [
+              {
+                "addresses": [
+                  18629800,
+                  37122860
+                ],
+                "kind": "code-constant",
+                "matches": 2
+              },
+              {
+                "addresses": [
+                  18629800,
+                  18629808,
+                  18629908,
+                  18629996,
+                  18630072,
+                  18630148,
+                  18630224,
+                  18630300
+                ],
+                "kind": "code-page",
+                "matches": 18,
+                "value": 4294283264
+              },
+              {
+                "addresses": [
+                  42853220
+                ],
+                "kind": "data-table",
+                "matches": 1
+              },
+              {
+                "addresses": [
+                  42853220,
+                  42853224
+                ],
+                "kind": "data-page",
+                "matches": 2,
+                "value": 4294283264
+              }
+            ],
+            "firmware": "gfx100s-213"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
+                  17273708,
+                  33197316
+                ],
+                "kind": "code-constant",
+                "matches": 2
+              },
+              {
+                "addresses": [
+                  17273708,
+                  17273716,
+                  17273816,
+                  17273904,
+                  17273980,
+                  17274056,
+                  17274132,
+                  17274208
+                ],
+                "kind": "code-page",
+                "matches": 18,
+                "value": 4294283264
+              },
+              {
+                "addresses": [
+                  37489268
+                ],
+                "kind": "data-table",
+                "matches": 1
+              },
+              {
+                "addresses": [
+                  37489268,
+                  37489272
+                ],
+                "kind": "data-page",
+                "matches": 2,
+                "value": 4294283264
+              }
+            ],
+            "firmware": "x100v-301"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
+                  18537724,
+                  35399068
+                ],
+                "kind": "code-constant",
+                "matches": 2
+              },
+              {
+                "addresses": [
+                  18537724,
+                  18537732,
+                  18537832,
+                  18537920,
+                  18537996,
+                  18538072,
+                  18538148,
+                  18538224
+                ],
+                "kind": "code-page",
+                "matches": 18,
+                "value": 4294283264
+              },
+              {
+                "addresses": [
+                  40078460
+                ],
+                "kind": "data-table",
+                "matches": 1
+              },
+              {
+                "addresses": [
+                  40078460,
+                  40078464
+                ],
+                "kind": "data-page",
+                "matches": 2,
+                "value": 4294283264
+              }
+            ],
+            "firmware": "xe4-201"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
+                  17267160,
+                  34542984
+                ],
+                "kind": "code-constant",
+                "matches": 2
+              },
+              {
+                "addresses": [
+                  17267160,
+                  17267168,
+                  17267268,
+                  17267356,
+                  17267432,
+                  17267508,
+                  17267584,
+                  17267660
+                ],
+                "kind": "code-page",
+                "matches": 18,
+                "value": 4294283264
+              },
+              {
+                "addresses": [
+                  38909712
+                ],
+                "kind": "data-table",
+                "matches": 1
+              },
+              {
+                "addresses": [
+                  38909712,
+                  38909716
+                ],
+                "kind": "data-page",
+                "matches": 2,
+                "value": 4294283264
+              }
+            ],
+            "firmware": "xpro3-200"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
+                  18586324,
+                  36747068
+                ],
+                "kind": "code-constant",
+                "matches": 2
+              },
+              {
+                "addresses": [
+                  18586324,
+                  18586332,
+                  18586432,
+                  18586520,
+                  18586596,
+                  18586672,
+                  18586748,
+                  18586824
+                ],
+                "kind": "code-page",
+                "matches": 18,
+                "value": 4294283264
+              },
+              {
+                "addresses": [
+                  41560836
+                ],
+                "kind": "data-table",
+                "matches": 1
+              },
+              {
+                "addresses": [
+                  41560836,
+                  41560840
+                ],
+                "kind": "data-page",
+                "matches": 2,
+                "value": 4294283264
+              }
+            ],
+            "firmware": "xs10-311"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
+                  17150860,
+                  32686732
+                ],
+                "kind": "code-constant",
+                "matches": 2
+              },
+              {
+                "addresses": [
+                  17150860,
+                  17150868,
+                  17150968,
+                  17151056,
+                  17151132,
+                  17151208,
+                  17151284,
+                  17151360
+                ],
+                "kind": "code-page",
+                "matches": 18,
+                "value": 4294283264
+              },
+              {
+                "addresses": [
+                  36791968
+                ],
+                "kind": "data-table",
+                "matches": 1
+              },
+              {
+                "addresses": [
+                  36791968,
+                  36791972
+                ],
+                "kind": "data-page",
+                "matches": 2,
+                "value": 4294283264
+              }
+            ],
+            "firmware": "xt3-511"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
+                  17126912,
+                  32196840
+                ],
+                "kind": "code-constant",
+                "matches": 2
+              },
+              {
+                "addresses": [
+                  17126912,
+                  17126920,
+                  17127020,
+                  17127108,
+                  17127184,
+                  17127260,
+                  17127336,
+                  17127412
+                ],
+                "kind": "code-page",
+                "matches": 18,
+                "value": 4294283264
+              },
+              {
+                "addresses": [
+                  35968344
+                ],
+                "kind": "data-table",
+                "matches": 1
+              },
+              {
+                "addresses": [
+                  35968344,
+                  35968348
+                ],
+                "kind": "data-page",
+                "matches": 2,
+                "value": 4294283264
+              }
+            ],
+            "firmware": "xt30-201"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
+                  18544816,
+                  35993460
+                ],
+                "kind": "code-constant",
+                "matches": 2
+              },
+              {
+                "addresses": [
+                  18544816,
+                  18544824,
+                  18544924,
+                  18545012,
+                  18545088,
+                  18545164,
+                  18545240,
+                  18545316
+                ],
+                "kind": "code-page",
+                "matches": 18,
+                "value": 4294283264
+              },
+              {
+                "addresses": [
+                  40746428
+                ],
+                "kind": "data-table",
+                "matches": 1
+              },
+              {
+                "addresses": [
+                  40746428,
+                  40746432
+                ],
+                "kind": "data-page",
+                "matches": 2,
+                "value": 4294283264
+              }
+            ],
+            "firmware": "xt30ii-204"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
+                  18401508,
+                  36143076
+                ],
+                "kind": "code-constant",
+                "matches": 2
+              },
+              {
+                "addresses": [
+                  18401508,
+                  18401516,
+                  18401616,
+                  18401704,
+                  18401780,
+                  18401856,
+                  18401932,
+                  18402008
+                ],
+                "kind": "code-page",
+                "matches": 18,
+                "value": 4294283264
+              },
+              {
+                "addresses": [
+                  40893348
+                ],
+                "kind": "data-table",
+                "matches": 1
+              },
+              {
+                "addresses": [
+                  40893348,
+                  40893352
+                ],
+                "kind": "data-page",
+                "matches": 2,
+                "value": 4294283264
+              }
+            ],
+            "firmware": "xt4-212"
+          }
+        ],
+        "lines": []
+      }
+    },
     "register-storage-fff60000": {
       "base": 4294311936,
       "evidence": {
@@ -28869,419 +30039,6 @@
                 ],
                 "kind": "data-table",
                 "matches": 1
-              }
-            ],
-            "firmware": "xt4-212"
-          }
-        ],
-        "lines": []
-      }
-    },
-    "register-storage-fff6e000": {
-      "base": 4294369280,
-      "evidence": {
-        "base": [
-          {
-            "findings": [
-              {
-                "addresses": [
-                  18756424,
-                  18756580,
-                  18757044
-                ],
-                "kind": "code-constant",
-                "matches": 3
-              },
-              {
-                "addresses": [
-                  18756424,
-                  18756464,
-                  18756548,
-                  18756580,
-                  18756616,
-                  18757044,
-                  18757152,
-                  18757252
-                ],
-                "kind": "code-page",
-                "matches": 30,
-                "value": 4294369280
-              },
-              {
-                "addresses": [
-                  42854120
-                ],
-                "kind": "data-table",
-                "matches": 1
-              },
-              {
-                "addresses": [
-                  42854120,
-                  42854124
-                ],
-                "kind": "data-page",
-                "matches": 2,
-                "value": 4294369280
-              }
-            ],
-            "firmware": "gfx100s-213"
-          },
-          {
-            "findings": [
-              {
-                "addresses": [
-                  17397856,
-                  17398012,
-                  17398476
-                ],
-                "kind": "code-constant",
-                "matches": 3
-              },
-              {
-                "addresses": [
-                  17397856,
-                  17397896,
-                  17397980,
-                  17398012,
-                  17398048,
-                  17398476,
-                  17398584,
-                  17398684
-                ],
-                "kind": "code-page",
-                "matches": 30,
-                "value": 4294369280
-              },
-              {
-                "addresses": [
-                  37490168
-                ],
-                "kind": "data-table",
-                "matches": 1
-              },
-              {
-                "addresses": [
-                  37490168,
-                  37490172
-                ],
-                "kind": "data-page",
-                "matches": 2,
-                "value": 4294369280
-              }
-            ],
-            "firmware": "x100v-301"
-          },
-          {
-            "findings": [
-              {
-                "addresses": [
-                  18663140,
-                  18663296,
-                  18663760
-                ],
-                "kind": "code-constant",
-                "matches": 3
-              },
-              {
-                "addresses": [
-                  18663140,
-                  18663180,
-                  18663264,
-                  18663296,
-                  18663332,
-                  18663760,
-                  18663868,
-                  18663968
-                ],
-                "kind": "code-page",
-                "matches": 30,
-                "value": 4294369280
-              },
-              {
-                "addresses": [
-                  40079360
-                ],
-                "kind": "data-table",
-                "matches": 1
-              },
-              {
-                "addresses": [
-                  40079360,
-                  40079364
-                ],
-                "kind": "data-page",
-                "matches": 2,
-                "value": 4294369280
-              }
-            ],
-            "firmware": "xe4-201"
-          },
-          {
-            "findings": [
-              {
-                "addresses": [
-                  17391256,
-                  17391412,
-                  17391876
-                ],
-                "kind": "code-constant",
-                "matches": 3
-              },
-              {
-                "addresses": [
-                  17391256,
-                  17391296,
-                  17391380,
-                  17391412,
-                  17391448,
-                  17391876,
-                  17391984,
-                  17392084
-                ],
-                "kind": "code-page",
-                "matches": 30,
-                "value": 4294369280
-              },
-              {
-                "addresses": [
-                  38910612
-                ],
-                "kind": "data-table",
-                "matches": 1
-              },
-              {
-                "addresses": [
-                  38910612,
-                  38910616
-                ],
-                "kind": "data-page",
-                "matches": 2,
-                "value": 4294369280
-              }
-            ],
-            "firmware": "xpro3-200"
-          },
-          {
-            "findings": [
-              {
-                "addresses": [
-                  18712880,
-                  18713036,
-                  18713500
-                ],
-                "kind": "code-constant",
-                "matches": 3
-              },
-              {
-                "addresses": [
-                  18712880,
-                  18712920,
-                  18713004,
-                  18713036,
-                  18713072,
-                  18713500,
-                  18713608,
-                  18713708
-                ],
-                "kind": "code-page",
-                "matches": 30,
-                "value": 4294369280
-              },
-              {
-                "addresses": [
-                  41561736
-                ],
-                "kind": "data-table",
-                "matches": 1
-              },
-              {
-                "addresses": [
-                  41561736,
-                  41561740
-                ],
-                "kind": "data-page",
-                "matches": 2,
-                "value": 4294369280
-              }
-            ],
-            "firmware": "xs10-311"
-          },
-          {
-            "findings": [
-              {
-                "addresses": [
-                  17273928,
-                  17274084,
-                  17274548
-                ],
-                "kind": "code-constant",
-                "matches": 3
-              },
-              {
-                "addresses": [
-                  17273928,
-                  17273968,
-                  17274052,
-                  17274084,
-                  17274120,
-                  17274548,
-                  17274656,
-                  17274756
-                ],
-                "kind": "code-page",
-                "matches": 30,
-                "value": 4294369280
-              },
-              {
-                "addresses": [
-                  36792868
-                ],
-                "kind": "data-table",
-                "matches": 1
-              },
-              {
-                "addresses": [
-                  36792868,
-                  36792872
-                ],
-                "kind": "data-page",
-                "matches": 2,
-                "value": 4294369280
-              }
-            ],
-            "firmware": "xt3-511"
-          },
-          {
-            "findings": [
-              {
-                "addresses": [
-                  17249328,
-                  17249484,
-                  17249948
-                ],
-                "kind": "code-constant",
-                "matches": 3
-              },
-              {
-                "addresses": [
-                  17249328,
-                  17249368,
-                  17249452,
-                  17249484,
-                  17249520,
-                  17249948,
-                  17250056,
-                  17250156
-                ],
-                "kind": "code-page",
-                "matches": 30,
-                "value": 4294369280
-              },
-              {
-                "addresses": [
-                  35969244
-                ],
-                "kind": "data-table",
-                "matches": 1
-              },
-              {
-                "addresses": [
-                  35969244,
-                  35969248
-                ],
-                "kind": "data-page",
-                "matches": 2,
-                "value": 4294369280
-              }
-            ],
-            "firmware": "xt30-201"
-          },
-          {
-            "findings": [
-              {
-                "addresses": [
-                  18670232,
-                  18670388,
-                  18670852
-                ],
-                "kind": "code-constant",
-                "matches": 3
-              },
-              {
-                "addresses": [
-                  18670232,
-                  18670272,
-                  18670356,
-                  18670388,
-                  18670424,
-                  18670852,
-                  18670960,
-                  18671060
-                ],
-                "kind": "code-page",
-                "matches": 30,
-                "value": 4294369280
-              },
-              {
-                "addresses": [
-                  40747328
-                ],
-                "kind": "data-table",
-                "matches": 1
-              },
-              {
-                "addresses": [
-                  40747328,
-                  40747332
-                ],
-                "kind": "data-page",
-                "matches": 2,
-                "value": 4294369280
-              }
-            ],
-            "firmware": "xt30ii-204"
-          },
-          {
-            "findings": [
-              {
-                "addresses": [
-                  18527952,
-                  18528108,
-                  18528572
-                ],
-                "kind": "code-constant",
-                "matches": 3
-              },
-              {
-                "addresses": [
-                  18527952,
-                  18527992,
-                  18528076,
-                  18528108,
-                  18528144,
-                  18528572,
-                  18528680,
-                  18528780
-                ],
-                "kind": "code-page",
-                "matches": 30,
-                "value": 4294369280
-              },
-              {
-                "addresses": [
-                  40894248
-                ],
-                "kind": "data-table",
-                "matches": 1
-              },
-              {
-                "addresses": [
-                  40894248,
-                  40894252
-                ],
-                "kind": "data-page",
-                "matches": 2,
-                "value": 4294369280
               }
             ],
             "firmware": "xt4-212"
@@ -31532,7 +32289,7 @@
                   18555876
                 ],
                 "kind": "code-page",
-                "matches": 277,
+                "matches": 299,
                 "value": 4294361088
               },
               {
@@ -31554,7 +32311,7 @@
                   42853884
                 ],
                 "kind": "data-page",
-                "matches": 24,
+                "matches": 26,
                 "value": 4294361088
               }
             ],
@@ -31588,7 +32345,7 @@
                   17199784
                 ],
                 "kind": "code-page",
-                "matches": 271,
+                "matches": 283,
                 "value": 4294361088
               },
               {
@@ -31610,7 +32367,7 @@
                   37489932
                 ],
                 "kind": "data-page",
-                "matches": 24,
+                "matches": 26,
                 "value": 4294361088
               }
             ],
@@ -31644,7 +32401,7 @@
                   18463800
                 ],
                 "kind": "code-page",
-                "matches": 270,
+                "matches": 292,
                 "value": 4294361088
               },
               {
@@ -31666,7 +32423,7 @@
                   40079124
                 ],
                 "kind": "data-page",
-                "matches": 24,
+                "matches": 26,
                 "value": 4294361088
               }
             ],
@@ -31700,7 +32457,7 @@
                   17193236
                 ],
                 "kind": "code-page",
-                "matches": 277,
+                "matches": 299,
                 "value": 4294361088
               },
               {
@@ -31722,7 +32479,7 @@
                   38910376
                 ],
                 "kind": "data-page",
-                "matches": 24,
+                "matches": 26,
                 "value": 4294361088
               }
             ],
@@ -31756,7 +32513,7 @@
                   18512400
                 ],
                 "kind": "code-page",
-                "matches": 277,
+                "matches": 299,
                 "value": 4294361088
               },
               {
@@ -31778,7 +32535,7 @@
                   41561500
                 ],
                 "kind": "data-page",
-                "matches": 24,
+                "matches": 26,
                 "value": 4294361088
               }
             ],
@@ -31812,7 +32569,7 @@
                   17076936
                 ],
                 "kind": "code-page",
-                "matches": 277,
+                "matches": 299,
                 "value": 4294361088
               },
               {
@@ -31834,7 +32591,7 @@
                   36792632
                 ],
                 "kind": "data-page",
-                "matches": 24,
+                "matches": 26,
                 "value": 4294361088
               }
             ],
@@ -31868,7 +32625,7 @@
                   17052944
                 ],
                 "kind": "code-page",
-                "matches": 277,
+                "matches": 299,
                 "value": 4294361088
               },
               {
@@ -31890,7 +32647,7 @@
                   35969008
                 ],
                 "kind": "data-page",
-                "matches": 24,
+                "matches": 26,
                 "value": 4294361088
               }
             ],
@@ -31924,7 +32681,7 @@
                   18470892
                 ],
                 "kind": "code-page",
-                "matches": 277,
+                "matches": 299,
                 "value": 4294361088
               },
               {
@@ -31946,7 +32703,7 @@
                   40747092
                 ],
                 "kind": "data-page",
-                "matches": 24,
+                "matches": 26,
                 "value": 4294361088
               }
             ],
@@ -31980,7 +32737,7 @@
                   18327584
                 ],
                 "kind": "code-page",
-                "matches": 277,
+                "matches": 299,
                 "value": 4294361088
               },
               {
@@ -32002,7 +32759,7 @@
                   40894012
                 ],
                 "kind": "data-page",
-                "matches": 24,
+                "matches": 26,
                 "value": 4294361088
               }
             ],
@@ -39266,7 +40023,7 @@
                   22712024
                 ],
                 "kind": "data-page",
-                "matches": 244,
+                "matches": 245,
                 "value": 4294373376
               }
             ],
@@ -40914,17 +41671,17 @@
               },
               {
                 "addresses": [
+                  14958984,
+                  16007560,
                   22426012,
                   22426172,
                   22427960,
                   22428112,
                   22428308,
-                  22430848,
-                  22431360,
-                  22431372
+                  22430848
                 ],
                 "kind": "data-page",
-                "matches": 148,
+                "matches": 150,
                 "value": 4294438912
               }
             ],
@@ -41026,7 +41783,7 @@
                   22707112
                 ],
                 "kind": "data-page",
-                "matches": 152,
+                "matches": 153,
                 "value": 4294438912
               }
             ],
@@ -41590,7 +42347,7 @@
                   35145632
                 ],
                 "kind": "code-page",
-                "matches": 75,
+                "matches": 76,
                 "value": 4294586368
               },
               {
@@ -42134,6 +42891,32 @@
             "findings": [
               {
                 "addresses": [
+                  66366740,
+                  66367252,
+                  66367764,
+                  66368276
+                ],
+                "kind": "data-table",
+                "matches": 4
+              },
+              {
+                "addresses": [
+                  66366740,
+                  66367252,
+                  66367764,
+                  66368276
+                ],
+                "kind": "data-page",
+                "matches": 4,
+                "value": 4294672384
+              }
+            ],
+            "firmware": "xs10-311"
+          },
+          {
+            "findings": [
+              {
+                "addresses": [
                   60052140,
                   60052652,
                   60053164,
@@ -42183,8 +42966,93 @@
             "firmware": "xt4-212"
           }
         ],
-        "lines": []
-      }
+        "lines": [
+          {
+            "byte_table": null,
+            "descriptor": 72,
+            "firmware": "gfx100s-213",
+            "function": null,
+            "line": 125,
+            "row": 22711852,
+            "site": null
+          },
+          {
+            "byte_table": null,
+            "descriptor": 72,
+            "firmware": "x100v-301",
+            "function": 31708036,
+            "line": 125,
+            "row": 20973204,
+            "site": 31708100
+          },
+          {
+            "byte_table": null,
+            "descriptor": 72,
+            "firmware": "xe4-201",
+            "function": 33863212,
+            "line": 125,
+            "row": 22448932,
+            "site": 33863276
+          },
+          {
+            "byte_table": null,
+            "descriptor": 72,
+            "firmware": "xpro3-200",
+            "function": 33021380,
+            "line": 125,
+            "row": 21206616,
+            "site": 33021444
+          },
+          {
+            "byte_table": null,
+            "descriptor": 72,
+            "firmware": "xs10-311",
+            "function": 35196536,
+            "line": 125,
+            "row": 22725260,
+            "site": 35196600
+          },
+          {
+            "byte_table": null,
+            "descriptor": 70,
+            "firmware": "xt3-511",
+            "function": null,
+            "line": 125,
+            "row": 20867252,
+            "site": null
+          },
+          {
+            "byte_table": null,
+            "descriptor": 70,
+            "firmware": "xt30-201",
+            "function": 30773828,
+            "line": 125,
+            "row": 20672500,
+            "site": 30773892
+          },
+          {
+            "byte_table": null,
+            "descriptor": 72,
+            "firmware": "xt30ii-204",
+            "function": 34459548,
+            "line": 125,
+            "row": 22478072,
+            "site": 34459612
+          },
+          {
+            "byte_table": null,
+            "descriptor": 72,
+            "firmware": "xt4-212",
+            "function": 34488020,
+            "line": 125,
+            "row": 22559548,
+            "site": 34488084
+          }
+        ]
+      },
+      "lines": [
+        125
+      ]
     },
     "usb": {
       "base": 4289724416,

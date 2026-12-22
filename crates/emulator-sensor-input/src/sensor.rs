@@ -66,11 +66,19 @@ pub struct SensorState {
     /// (sensor command block +0x194 and +0x198), as the firmware last wrote them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generator: Option<[u32; 2]>,
+    /// The sensor command block's timing generator runs (see [`Sensor::generator_running`]).
+    /// The command block keeps the word, so a restore takes the bit from it.
+    #[serde(skip)]
+    pub generator_running: bool,
     /// The receiver's frame clock in any readout: the last frame start it delivered, with that
     /// frame's period and active (read-out) length (see [`Sensor::next_delivered_frame_end`]); none
     /// while no frame is being delivered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_clock: Option<FrameClock>,
+    /// The firmware holds the sensor's read-out (see [`Sensor::set_readout_held`]): frames
+    /// go on, but they end with no end-of-frame timing line.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub readout_held: bool,
 }
 /// A receiver frame start and the frame's length, noted by the receiver as it delivers the
 /// frame ([`Sensor::note_frame_start`]).
@@ -103,7 +111,9 @@ impl Default for SensorState {
             live_exposure: None,
             timed_frame_end: None,
             generator: None,
+            generator_running: false,
             frame_clock: None,
+            readout_held: false,
         }
     }
 }
@@ -406,15 +416,50 @@ impl Sensor {
         self.9 = Some(timing);
         self
     }
-    /// The sensor command block's timing generator words +0x180..+0x1b0 were written: with a
-    /// [`GeneratorTiming`] the sensor keeps the frame length (+0x194) and line length (+0x198).
+    /// The sensor command block's timing generator words +0x180..+0x1b0 were written: the
+    /// sensor follows the generator's run bit (+0x184 bit 0), and with a [`GeneratorTiming`]
+    /// it keeps the frame length (+0x194) and line length (+0x198).
     pub fn generator_write(&self, offset: u64, value: u32) {
+        if offset == GENERATOR_RUN {
+            self.0.lock().unwrap().generator_running = value & 1 != 0;
+        }
         if self.9.is_none() || !matches!(offset, 0x194 | 0x198) {
             return;
         }
         let mut s = self.0.lock().unwrap();
         let words = s.generator.get_or_insert([0; 2]);
         words[usize::from(offset == 0x198)] = value;
+    }
+    /// The sensor command block's timing generator runs: its run bit (+0x184 bit 0) is set.
+    ///
+    /// X-S10 3.11: 0x0233936c starts the generator (+0x188 = 0, then +0x184 = 1) and
+    /// 0x023393b8 stops it (+0x184 = 0); the sensor control code of the mailbox 0x47 task calls
+    /// both. Opening the menu puts the sensor in standby (register 0 bit 0) and stops the
+    /// receiver link with the generator still running, and the task's mode change goes on
+    /// counting timing callbacks (GIC 100 and 102).
+    pub fn generator_running(&self) -> bool {
+        self.0.lock().unwrap().generator_running
+    }
+    /// The firmware holds or releases the sensor's read-out through a pad the body declares
+    /// (the XP4 board's `imaging_readout_hold`). While held, frames still start, with their
+    /// frame-start timing line and pulse, but they end with no end-of-frame timing line
+    /// (timing route 1, pending bits 2 and 3).
+    ///
+    /// X-T3 5.11: in a slow live view, such as power save, the AE task reads the sensor out
+    /// once every few frames. 0x020a1c24, a frame-start callback (GIC 101), counts frames
+    /// from 1 up to the period it keeps in 0x2e6c7cd. The end-of-frame callback (GIC 100,
+    /// list 0x011a2374, callback 0x0209c94c) restarts the count at 0 through 0x02097f9c, and
+    /// 0x0209d53c then holds pad 4.5 (logical pad 8, 0x020cf9f0) high as a GPIO output and
+    /// counts 1. One frame before the period ends, 0x020a1c24 masks the end-of-frame
+    /// callbacks (0x011a2c28) and releases the pad to its function (0x020cfa24). The count can
+    /// reach the period only if no end-of-frame line comes while the pad holds the sensor.
+    /// The pad's role is INFERRED from that cycle, not measured.
+    pub fn set_readout_held(&self, held: bool) {
+        self.0.lock().unwrap().readout_held = held;
+    }
+    /// The firmware holds the sensor's read-out (see [`Sensor::set_readout_held`]).
+    pub fn readout_held(&self) -> bool {
+        self.0.lock().unwrap().readout_held
     }
     /// Let the frame length follow the sensor's registers in one decoded readout (see
     /// [`FrameTiming`]). Set it before the sensor is cloned into its devices.
@@ -489,6 +534,21 @@ impl Sensor {
     /// The receiver stopped delivering frames (it was stopped, or the sensor left streaming).
     pub fn forget_frames(&self) {
         self.0.lock().unwrap().frame_clock = None;
+    }
+    /// The start of the last frame the receiver delivers that starts at or before `at`, from its
+    /// frame clock ([`Sensor::note_frame_start`]) in any readout; `None` while no frame is being
+    /// delivered.
+    pub fn delivered_frame_start(&self, at: u64) -> Option<u64> {
+        let clock = self.0.lock().unwrap().frame_clock?;
+        if at >= clock.start {
+            clock
+                .start
+                .checked_add((at - clock.start) / clock.period * clock.period)
+        } else {
+            clock
+                .start
+                .checked_sub((clock.start - at).div_ceil(clock.period) * clock.period)
+        }
     }
     /// The end of the first frame the receiver delivers that ends after `after`, from its frame
     /// clock ([`Sensor::note_frame_start`]) in any readout; `None` while no frame is being
@@ -649,6 +709,11 @@ impl Sensor {
     pub fn timing(&self, cx: &mut Cx<'_>, start: bool) {
         let Some(routes) = self.1 else { return };
         let mut s = self.0.lock().unwrap();
+        // A held read-out ends its frame with no end-of-frame timing (see
+        // `Sensor::set_readout_held`).
+        if !start && s.readout_held {
+            return;
+        }
         // Global sensor timing remains active even without a RAW DMA buffer.
         // 1604184(event1) ->IRQ166 ->1603d98 ->imgdc32c6bd8/15ae.
         let pending = s.image.get(&0x144).copied().unwrap_or(0) | if start { 3 } else { 12 };
@@ -1100,6 +1165,9 @@ struct State {
 /// is modeled: it clears after the command latency. What the channels drive
 /// on the sensor (likely trigger/sync lines) is unknown.
 const CHANNEL_BASE: u64 = 0x280;
+/// The sensor command block's timing generator run word (bit 0); see
+/// [`Sensor::generator_running`].
+const GENERATOR_RUN: u64 = 0x184;
 /// Write `scene` into the frame at `address` (line pitch `pitch`) as X-Trans samples with
 /// site (0, 0) at `address`, at the X-T5 sensor response for `exposure`: 16-bit containers,
 /// or packed 12-bit lines. A 16-bit frame larger than twice the `optical_black` margins
@@ -1480,6 +1548,10 @@ impl Command {
         self.retain_limit = 0x1000;
         self
     }
+    /// The timing generator's run bit as the firmware last wrote it.
+    fn generator_run_bit(&self) -> bool {
+        self.reg(GENERATOR_RUN) & 1 != 0
+    }
     fn reg(&self, o: u64) -> u32 {
         self.state.registers.get(&o).copied().unwrap_or(0)
     }
@@ -1841,6 +1913,7 @@ impl Device for Command {
         let (command, sensor): (State, SensorState) = saved.decode(self.checkpoint_kind())?;
         self.state = command;
         let mut sensor = sensor;
+        sensor.generator_running = self.generator_run_bit();
         self.sensor.program_exposure(&mut sensor, false);
         *self.sensor.0.lock().unwrap() = sensor;
         Ok(())
@@ -1877,6 +1950,7 @@ impl Device for Command {
         }
         self.state = state;
         let mut sensor: SensorState = sensor;
+        sensor.generator_running = self.generator_run_bit();
         self.sensor.program_exposure(&mut sensor, false);
         *self.sensor.0.lock().unwrap() = sensor;
         self.latency_ticks = latency;
@@ -2335,6 +2409,60 @@ mod tests {
         }
         assert_eq!(command.save(), saved);
         assert!(host.ram.is_empty());
+    }
+    #[test]
+    fn a_held_readout_ends_its_frames_with_no_end_of_frame_timing() {
+        // X-T3 5.11 routes: frame start timing on GIC 102, end of frame on GIC 100, the
+        // frame start pulse on GIC 101.
+        let sensor = Sensor::new(
+            Some(ImageRoutes {
+                dma: None,
+                timing: [102, 100],
+                line_stride: false,
+                frame_start_pulse: Some(101),
+            }),
+            gates((0x51, 8)),
+        );
+        let mut command = Command::new(0xfff6c000, sensor.clone(), 17).unwrap();
+        let mut host = RecordingHost::default();
+        command.write(&mut Cx::new(&mut host, 0, 0, 0), 0xfff6c140, 4, 15);
+        let level = |host: &RecordingHost, line| {
+            host.irqs
+                .iter()
+                .rev()
+                .find(|(i, _)| *i == line)
+                .is_some_and(|&(_, high)| high)
+        };
+        sensor.set_readout_held(true);
+        assert!(sensor.readout_held());
+        // The frame still starts: its timing line and its pulse.
+        sensor.timing(&mut Cx::new(&mut host, 0, 0, 0), true);
+        assert!(level(&host, 102));
+        assert!(host.irqs.contains(&(101, true)));
+        command.write(&mut Cx::new(&mut host, 0, 0, 0), 0xfff6c144, 4, 3);
+        // It ends with no end-of-frame timing.
+        let before = host.irqs.len();
+        sensor.timing(&mut Cx::new(&mut host, 0, 0, 0), false);
+        assert!(!host.irqs[before..].iter().any(|&(i, _)| i == 100));
+        assert!(!level(&host, 100));
+        assert_eq!(
+            command.read(&mut Cx::new(&mut host, 0, 0, 0), 0xfff6c144, 4),
+            0
+        );
+        // Released, frames end with it again.
+        sensor.set_readout_held(false);
+        sensor.timing(&mut Cx::new(&mut host, 0, 0, 0), false);
+        assert!(level(&host, 100));
+        assert_eq!(
+            command.read(&mut Cx::new(&mut host, 0, 0, 0), 0xfff6c144, 4),
+            12
+        );
+        // The hold is sensor state: it is saved and restored with it.
+        sensor.set_readout_held(true);
+        let state = serde_json::to_value(&*sensor.0.lock().unwrap()).unwrap();
+        assert_eq!(state["readout_held"], true);
+        let restored: SensorState = serde_json::from_value(state).unwrap();
+        assert!(restored.readout_held);
     }
     #[test]
     fn frame_start_pulse_is_an_edge_at_every_frame_start_without_enable_or_status() {
@@ -2877,6 +3005,29 @@ mod tests {
             command.advance(&mut cx);
             assert_eq!(cx.refusal().is_some(), closed, "read gate {read:?}");
         }
+    }
+    /// The generator's run bit follows its word and survives both kinds of restore.
+    #[test]
+    fn the_generator_run_bit_follows_its_word_and_survives_a_restore() {
+        let sensor = Sensor::new(None, gates((0x59, 4)));
+        let mut command = Command::new(0xfff6c000, sensor.clone(), 100_000).unwrap();
+        let mut host = RecordingHost::default();
+        assert!(!sensor.generator_running());
+        command.write(&mut Cx::new(&mut host, 0, 0, 0), 0xfff6c184, 4, 1);
+        assert!(sensor.generator_running());
+        let saved = command.save();
+        let checkpoint = command.checkpoint().unwrap();
+        command.write(&mut Cx::new(&mut host, 0, 0, 0), 0xfff6c184, 4, 0);
+        assert!(!sensor.generator_running());
+        command.restore(&saved).unwrap();
+        assert!(sensor.generator_running());
+        command.write(&mut Cx::new(&mut host, 0, 0, 0), 0xfff6c184, 4, 0);
+        command.restore_checkpoint(&checkpoint).unwrap();
+        assert!(sensor.generator_running());
+        // The other generator words do not run it.
+        command.write(&mut Cx::new(&mut host, 0, 0, 0), 0xfff6c184, 4, 0);
+        command.write(&mut Cx::new(&mut host, 0, 0, 0), 0xfff6c188, 4, 1);
+        assert!(!sensor.generator_running());
     }
     #[test]
     fn command_window_words_the_submit_never_reads_accept_writes_while_busy() {

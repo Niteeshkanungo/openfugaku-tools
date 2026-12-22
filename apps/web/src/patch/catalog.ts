@@ -1,4 +1,5 @@
 import { releaseFilename, releaseTag } from './releases.ts';
+import { sdBootV2RootFiles } from '../ota/processors.ts';
 import {
   inspectPatch,
   sha256,
@@ -32,7 +33,7 @@ export interface PatchFirmware {
 }
 /** A file the release offers for the SD card, published as a release asset. */
 export interface SdCardFile {
-  /** Path on the card, normally in upper-case 8.3 names; XP5 uses `MARBLE_INIT.BIN`. */
+  /** Path on the card, using upper-case 8.3 names or a declared processor root file. */
   path: string;
   asset: string;
   sha256: string;
@@ -41,10 +42,10 @@ export interface SdCardFile {
   processor?: string;
   /**
    * A file of one release firmware's own SD card (`firmwares[].id`), such as an X-Processor 4
-   * body's install or rescue card; never offered for other cameras.
+   * body's install, rescue or remove card; never offered for other cameras.
    */
   firmware?: string;
-  /** Which of that firmware's cards holds the file: `install` or `rescue`. */
+  /** Which of that firmware's cards holds the file: `install`, `rescue` or `remove`. */
   card?: string;
   title?: string;
   author?: string;
@@ -62,7 +63,7 @@ export interface PatchIndex {
 }
 const hash = /^[0-9a-f]{64}$/;
 const shortName = '[A-Z0-9_~-]{1,8}(?:\\.[A-Z0-9_~-]{1,3})?';
-/** Card paths use the 8.3 names the camera's file system reads. */
+/** Ordinary card paths use 8.3 names. Declared processor root files are checked separately. */
 export const sdCardPath = new RegExp(`^(?:${shortName}/)*${shortName}$`);
 const httpsUrl = (value: unknown) => {
   try {
@@ -71,15 +72,14 @@ const httpsUrl = (value: unknown) => {
     return false;
   }
 };
-const cardNames: ReadonlySet<unknown> = new Set(['install', 'rescue']);
-/** The XP5 boot ROM names its root loader with a long filename. It belongs to one firmware's card. */
-const xp5RootLoader = (file: SdCardFile) =>
-  file.path === 'MARBLE_INIT.BIN' &&
-  file.processor === 'X-Processor 5' &&
-  file.firmware !== undefined &&
-  cardNames.has(file.card);
+const cardNames: ReadonlySet<unknown> = new Set(['install', 'rescue', 'remove']);
 const optionalText = (value: unknown) =>
   value === undefined || (typeof value === 'string' && value.length > 0 && value.length < 200);
+const declaredProcessorRoot = (file: SdCardFile) =>
+  typeof file.processor === 'string' &&
+  file.firmware === undefined &&
+  file.card === undefined &&
+  sdBootV2RootFiles(file.processor).includes(file.path);
 function validateCard(value: unknown, firmwares: ReadonlySet<string>): SdCardFile[] {
   if (!Array.isArray(value)) throw new Error('The release card files are invalid.');
   const paths = new Set<string>();
@@ -87,7 +87,7 @@ function validateCard(value: unknown, firmwares: ReadonlySet<string>): SdCardFil
     if (
       !file ||
       typeof file.path !== 'string' ||
-      (!sdCardPath.test(file.path) && !xp5RootLoader(file)) ||
+      (!sdCardPath.test(file.path) && !declaredProcessorRoot(file)) ||
       typeof file.asset !== 'string' ||
       !releaseFilename.test(file.asset) ||
       typeof file.sha256 !== 'string' ||
