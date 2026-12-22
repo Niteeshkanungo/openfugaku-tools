@@ -1123,8 +1123,8 @@
               "channels": "image_outputs",
               "frames": "live_image",
               "irq": 44,
-              "routes": "imaging_routes",
-              "memory_outputs": "memory_outputs"
+              "memory_outputs": "memory_outputs",
+              "routes": "imaging_routes"
             }
           },
           {
@@ -1149,8 +1149,8 @@
               "channels": "image_outputs",
               "frames": "live_image",
               "irq": 45,
-              "routes": "imaging_routes",
-              "memory_outputs": "memory_outputs"
+              "memory_outputs": "memory_outputs",
+              "routes": "imaging_routes"
             }
           },
           {
@@ -1881,6 +1881,8 @@
             "model": {
               "kind": "image-input",
               "edges": "capture_15_phase_edges",
+              "memory_outputs": "memory_outputs",
+              "parameters": "capture_18_parameters",
               "phase_irqs": [
                 {
                   "core": 0,
@@ -1902,9 +1904,7 @@
               "readback_irq": {
                 "core": 0,
                 "line": 38
-              },
-              "memory_outputs": "memory_outputs",
-              "parameters": "capture_18_parameters"
+              }
             }
           },
           {
@@ -2349,12 +2349,12 @@
           "focus_position": "optical-position",
           "image_outputs": "output-channels",
           "imaging_routes": "irq-routes",
+          "memory_outputs": "memory-outputs",
           "release": "software-pulse",
+          "still_stream": "stream",
           "usb_cable": {
             "logic-level": false
-          },
-          "memory_outputs": "memory-outputs",
-          "still_stream": "stream"
+          }
         }
       },
       "native_device_inputs": {
@@ -2447,6 +2447,15 @@
           "connected": false,
           "edid": []
         },
+        "image_combination": {
+          "kind": "image-combination",
+          "reset_ticks": 16,
+          "arithmetic": "packed_image_unmeasured",
+          "clock": {
+            "kind": "throughput",
+            "bytes_per_tick": 256
+          }
+        },
         "image_output_0": {
           "kind": "output-channel",
           "stop_ticks": 2,
@@ -2467,6 +2476,10 @@
           "geometry": "skip_incomplete",
           "diagnostic_reads": true
         },
+        "image_scaler": {
+          "kind": "scaler",
+          "completion_ticks": 2
+        },
         "irq0": {
           "kind": "exr2-interrupt-controller",
           "arbitration": "active-bitmap"
@@ -2474,6 +2487,16 @@
         "irq1": {
           "kind": "exr2-interrupt-controller",
           "arbitration": "active-bitmap"
+        },
+        "jpeg_decoder": {
+          "kind": "jpeg-decoder",
+          "completion_ticks": 1000,
+          "reset_ticks": 2
+        },
+        "jpeg_encoder": {
+          "kind": "jpeg-encoder",
+          "completion_ticks": 1000,
+          "reset_ticks": 2
         },
         "live_frames": {
           "kind": "external-frames",
@@ -2627,6 +2650,16 @@
             }
           }
         },
+        "prefilter": {
+          "kind": "prefilter",
+          "completion_ticks": 1000,
+          "reset_ticks": 16
+        },
+        "raw_statistics": {
+          "kind": "raw-statistics",
+          "completion_ticks": 1000,
+          "reset_ticks": 16
+        },
         "release": {
           "kind": "core-release",
           "released": false
@@ -2737,45 +2770,6 @@
           "metering": "rgb_cell_means12",
           "pixels_per_tick": 64
         },
-        "timers": {
-          "kind": "exr2-system-timers",
-          "main_targets": [
-            0,
-            1
-          ]
-        },
-        "usb": {
-          "kind": "usb",
-          "endpoints": null
-        },
-        "window_analysis": {
-          "kind": "window-analysis",
-          "arithmetic": "y16_gradients_and_local_tracking",
-          "ticks_per_window": 1000
-        },
-        "image_scaler": {
-          "kind": "scaler",
-          "completion_ticks": 2
-        },
-        "image_combination": {
-          "kind": "image-combination",
-          "reset_ticks": 16,
-          "arithmetic": "packed_image_unmeasured",
-          "clock": {
-            "kind": "throughput",
-            "bytes_per_tick": 256
-          }
-        },
-        "prefilter": {
-          "kind": "prefilter",
-          "completion_ticks": 1000,
-          "reset_ticks": 16
-        },
-        "raw_statistics": {
-          "kind": "raw-statistics",
-          "completion_ticks": 1000,
-          "reset_ticks": 16
-        },
         "still_processor": {
           "kind": "still-processor",
           "completion_ticks": 1000,
@@ -2818,20 +2812,26 @@
             1
           ]
         },
+        "timers": {
+          "kind": "exr2-system-timers",
+          "main_targets": [
+            0,
+            1
+          ]
+        },
+        "usb": {
+          "kind": "usb",
+          "endpoints": null
+        },
         "warp": {
           "kind": "warp",
           "completion_ticks": 1000,
           "stop_ticks": 16
         },
-        "jpeg_encoder": {
-          "kind": "jpeg-encoder",
-          "completion_ticks": 1000,
-          "reset_ticks": 2
-        },
-        "jpeg_decoder": {
-          "kind": "jpeg-decoder",
-          "completion_ticks": 1000,
-          "reset_ticks": 2
+        "window_analysis": {
+          "kind": "window-analysis",
+          "arithmetic": "y16_gradients_and_local_tracking",
+          "ticks_per_window": 1000
         }
       },
       "mcu": {
@@ -3382,42 +3382,6 @@
         ]
       },
       "imaging": {
-        "focus_imaging": {
-          "basis": "Declared catalog input.",
-          "contrast": {
-            "kind": "squared_horizontal_gradients",
-            "luma_bits": 12
-          },
-          "face_detector": {
-            "mode": "retained_words"
-          },
-          "frame_phase": 0,
-          "input_clock_mode": "source_mask",
-          "input_period_ticks": 200000,
-          "memory_bytes_per_tick": 16,
-          "metering": "rgb_cell_means12",
-          "optics": {
-            "maximum_radius": 32,
-            "pulses_per_radius": 8,
-            "target_position": 500
-          },
-          "raster": {
-            "height": 853,
-            "stride": 4992,
-            "width": 2496
-          },
-          "statistics_pixels_per_tick": 64
-        },
-        "sensor_capture": {
-          "cfa_origin": [
-            96,
-            120
-          ],
-          "dma_ticks": 1000,
-          "height": 3132,
-          "period_ticks": 1200000,
-          "width": 4224
-        },
         "capture_color": {
           "basis": "Declared catalog input.",
           "black": 256,
@@ -3514,6 +3478,42 @@
             4032,
             3012
           ]
+        },
+        "focus_imaging": {
+          "basis": "Declared catalog input.",
+          "contrast": {
+            "kind": "squared_horizontal_gradients",
+            "luma_bits": 12
+          },
+          "face_detector": {
+            "mode": "retained_words"
+          },
+          "frame_phase": 0,
+          "input_clock_mode": "source_mask",
+          "input_period_ticks": 200000,
+          "memory_bytes_per_tick": 16,
+          "metering": "rgb_cell_means12",
+          "optics": {
+            "maximum_radius": 32,
+            "pulses_per_radius": 8,
+            "target_position": 500
+          },
+          "raster": {
+            "height": 853,
+            "stride": 4992,
+            "width": 2496
+          },
+          "statistics_pixels_per_tick": 64
+        },
+        "sensor_capture": {
+          "cfa_origin": [
+            96,
+            120
+          ],
+          "dma_ticks": 1000,
+          "height": 3132,
+          "period_ticks": 1200000,
+          "width": 4224
         }
       },
       "lens_notes": "X20 1.03 C0/4 three-byte SPI2 writes; focus GPIO0.0 from75a814/72ec10 and831844[2c]. ISR map8319dc through7d04f8 maps logical0f to physical14 and logical13 (76358c) to physical17. Reuse the three-byte controller with explicit unmeasured 32:1 motion scale, home position and virtual clocks.",

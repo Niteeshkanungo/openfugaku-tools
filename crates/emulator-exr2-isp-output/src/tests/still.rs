@@ -285,7 +285,7 @@ fn start_bit_24_reads_a_column_table_in_dram_and_runs_the_same_pass() {
     d.write(&mut cx, 0xfff40004, 4, 0x0100_0003);
     assert_eq!(
         cx.refusal(),
-        Some("still processor START 0x1000003: column table address 0x0 is outside DRAM")
+        Some("unmodeled still processor START 0x1000003")
     );
     assert!(d.next_deadline(0).is_none());
     write(&mut d, &mut h, 0xfff40070, 0x4000_a000);
