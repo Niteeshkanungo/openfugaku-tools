@@ -308,8 +308,7 @@ struct BlackMagicRecordView<Switcher: View>: View {
           level($assists.image.zebraSpec.highlightIRE, range: 70...100, step: 5)
         case .peaking:
           enable($assists.image.peaking)
-          level(Binding(get: { Double(assists.image.peakingSensitivityPercent) },
-                        set: { assists.image.peakingSensitivityPercent = Int($0) }), range: 0...100, step: 1)
+          Toggle("Mono", isOn: $assists.image.peakingMonoBackground).font(.caption).tint(yellow)
         case .falseColor: enable($assists.image.falseColor)
         case .grid: enable($grid)
         case .guides: enable($guides)
