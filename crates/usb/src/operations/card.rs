@@ -89,6 +89,9 @@ pub enum Request {
     Read {
         path: String,
         max_bytes: u32,
+        /// The caller knows the exact size: read exactly this many bytes, with no
+        /// end-of-file probe. Fewer bytes arriving is an error. `None` reads through EOF.
+        expected_bytes: Option<u32>,
     },
     Write {
         path: String,
@@ -145,6 +148,14 @@ fn validate_request(request: &Request) -> Result<()> {
         | Request::Shrink { path: p, .. } => path(p, false),
     }?;
     match request {
+        Request::Read {
+            max_bytes,
+            expected_bytes: Some(expected),
+            ..
+        } => require(
+            (1..=*max_bytes).contains(expected),
+            "Expected size must be between 1 and the read limit",
+        ),
         Request::Shrink { size, .. } => require(*size != 0, "Use Create to truncate to zero"),
         Request::ReadAt { offset, size, .. } => require(
             *size <= MAX_REQUEST_BYTES && offset.checked_add(*size).is_some(),
@@ -228,6 +239,62 @@ impl Host<'_> {
         }
         self.write(address, raw).await
     }
+    /// Reads small cells, sharing one read among cells that lie within one packet of
+    /// each other. Reads only; the result follows the order of `cells` (address, size).
+    async fn read_cells(&mut self, cells: &[(u32, u32)]) -> Result<Vec<Vec<u8>>> {
+        let cap = u64::from(
+            self.limits
+                .read
+                .get()
+                .min(self.session.info().advertised_packet_bytes.get()),
+        );
+        let mut order: Vec<usize> = (0..cells.len()).collect();
+        order.sort_by_key(|&i| cells[i].0);
+        let mut out = vec![Vec::new(); cells.len()];
+        let mut i = 0;
+        while i < order.len() {
+            let start = u64::from(cells[order[i]].0);
+            let mut end = start + u64::from(cells[order[i]].1);
+            let mut j = i + 1;
+            while j < order.len() {
+                let e = u64::from(cells[order[j]].0) + u64::from(cells[order[j]].1);
+                if e.max(end) - start > cap {
+                    break;
+                }
+                end = end.max(e);
+                j += 1;
+            }
+            let raw = self
+                .read(
+                    u32::try_from(start).map_err(|_| Error::AddressOverflow)?,
+                    u32::try_from(end - start).map_err(|_| Error::InvalidLength)?,
+                )
+                .await?;
+            for &k in &order[i..j] {
+                let at = (u64::from(cells[k].0) - start) as usize;
+                out[k] = raw[at..at + cells[k].1 as usize].to_vec();
+            }
+            i = j;
+        }
+        Ok(out)
+    }
+    /// Verifies several cells with as few reads as `read_cells` needs.
+    async fn check_cells(&mut self, cells: &[(u32, &[u8])]) -> Result<()> {
+        let sizes: Vec<(u32, u32)> = cells
+            .iter()
+            .map(|(a, raw)| {
+                Ok((
+                    *a,
+                    u32::try_from(raw.len()).map_err(|_| Error::InvalidLength)?,
+                ))
+            })
+            .collect::<Result<_>>()?;
+        let now = self.read_cells(&sizes).await?;
+        require(
+            now.iter().zip(cells).all(|(got, (_, raw))| got == raw),
+            "Borrowed RAM changed",
+        )
+    }
     async fn word(&mut self, address: u32) -> Result<u32> {
         Ok(u32_at(&self.read(address, 4).await?, 0))
     }
@@ -261,38 +328,60 @@ pub async fn execute(
         "Unsupported card capability",
     )?;
     validate_request(&request)?;
-    require(
-        session
-            .device_info(InfoSelector::Product)
-            .await?
-            .text
-            .trim()
-            == capability.product
-            && session
-                .device_info(InfoSelector::InternalVersion)
+    let expected_read = match &request {
+        Request::Read {
+            expected_bytes: Some(n),
+            ..
+        } => Some(*n as usize),
+        _ => None,
+    };
+    // Identity and stock-code hashes cannot change on a live connection, so a
+    // connection proves them once per capability; any failed operation clears the proof.
+    let digest: [u8; 32] = Sha256::digest(
+        serde_json::to_vec(capability).map_err(|e| fail(format!("Card capability: {e}")))?,
+    )
+    .into();
+    if session.card_verified() != Some(digest) {
+        session.set_card_verified(None);
+        require(
+            session
+                .device_info(InfoSelector::Product)
                 .await?
                 .text
-                == capability.internal_version,
-        "Card capability identifies another firmware",
-    )?;
-    let mut host = Host {
-        session,
+                .trim()
+                == capability.product
+                && session
+                    .device_info(InfoSelector::InternalVersion)
+                    .await?
+                    .text
+                    == capability.internal_version,
+            "Card capability identifies another firmware",
+        )?;
+        let mut host = Host {
+            session: &mut *session,
+            limits,
+            io: None,
+        };
+        for c in &capability.code_checks {
+            let bytes = host
+                .read(
+                    c.address.try_into().map_err(|_| Error::AddressOverflow)?,
+                    c.size.try_into().map_err(|_| Error::InvalidLength)?,
+                )
+                .await?;
+            require(
+                format!("{:x}", Sha256::digest(bytes)) == c.sha256,
+                "Stock card instructions differ",
+            )?;
+        }
+        session.set_card_verified(Some(digest));
+    }
+    let host = Host {
+        session: &mut *session,
         limits,
         io: None,
     };
-    for c in &capability.code_checks {
-        let bytes = host
-            .read(
-                c.address.try_into().map_err(|_| Error::AddressOverflow)?,
-                c.size.try_into().map_err(|_| Error::InvalidLength)?,
-            )
-            .await?;
-        require(
-            format!("{:x}", Sha256::digest(bytes)) == c.sha256,
-            "Stock card instructions differ",
-        )?;
-    }
-    match &capability.mechanism {
+    let result = match &capability.mechanism {
         Mechanism::Mailbox {
             search_address,
             search_bytes,
@@ -310,7 +399,20 @@ pub async fn execute(
             .await
         }
         Mechanism::StockSdk(profile) => sdk::execute(host, profile, request).await,
+    };
+    // The known-size hint makes the SDK path stop at that size; the mailbox path reads
+    // through EOF, so a file of another size is refused there.
+    let result = result.and_then(|response| match (&response, expected_read) {
+        (Response::Bytes(data), Some(n)) if data.len() != n => Err(fail(format!(
+            "File has {} bytes, expected {n}",
+            data.len()
+        ))),
+        _ => Ok(response),
+    });
+    if result.is_err() {
+        session.set_card_verified(None);
     }
+    result
 }
 
 fn decode_entries(raw: &[u8]) -> Result<Vec<Entry>> {

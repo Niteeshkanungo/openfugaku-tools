@@ -23,6 +23,7 @@ fujimod-catalog-card.workspace = true
 async-lock = "3"
 async-channel = "2"
 serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
 fujimod-ptp.workspace = true
 fujimod-usb-proxy = { path = "../usb-proxy" }
 fujimod-webrtc = { path = "../webrtc" }
@@ -32,16 +33,12 @@ futures-lite.workspace = true
 futures-timer.workspace = true
 fujimod-workspace-hack.workspace = true
 
-[dev-dependencies]
-serde_json.workspace = true
-
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 async-net = "2"
 async-tungstenite = { version = "0.35", features = ["smol-runtime"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 nusb = { workspace = true, features = ["smol"] }
-serde_json.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 nusb.workspace = true

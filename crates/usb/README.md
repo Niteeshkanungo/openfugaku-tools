@@ -12,7 +12,9 @@ stock SDK supports create/truncate. Paths are restricted to the SD0 `A:` drive.
 
 Python sessions expose `card_list`, `card_read`, `card_write` and `card_delete`.
 Pass a capability JSON document from `fujimod.catalog.card_profiles()`;
-`card_read` additionally requires an explicit maximum byte count.
+`card_read` additionally requires an explicit maximum byte count; an optional
+`expected_bytes` (1..=maximum) reads exactly that many bytes without the
+end-of-file probe and errors if the file is shorter.
 The library provides nusb discovery and explicit interface
 selection, C0/C2/C4 session lifecycle, D0/D1 command exchanges, information
 selectors, configuration commands, debug events and console polling, log reads,

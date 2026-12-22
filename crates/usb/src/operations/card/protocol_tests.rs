@@ -485,6 +485,7 @@ fn installed_report_service_uses_the_same_file_operations_and_preserves_source_p
             Request::Read {
                 path: "A:\\OLD.BIN".into(),
                 max_bytes: 2,
+                expected_bytes: None,
             },
         )
         .await
@@ -727,6 +728,7 @@ fn stock_sdk_replaces_reads_lists_and_deletes_with_restoration() {
             Request::Read {
                 path: "A:\\NEW.BIN".into(),
                 max_bytes: 513,
+                expected_bytes: None,
             },
         )
         .await
@@ -734,6 +736,38 @@ fn stock_sdk_replaces_reads_lists_and_deletes_with_restoration() {
             panic!()
         };
         assert_eq!(got, data);
+        restored(&camera.lock().unwrap());
+        // A known size reads exactly that much; a longer expectation is an error.
+        let Response::Bytes(got) = execute(
+            &mut session,
+            limits(),
+            &profile,
+            Request::Read {
+                path: "A:\\NEW.BIN".into(),
+                max_bytes: 600,
+                expected_bytes: Some(513),
+            },
+        )
+        .await
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(got, data);
+        restored(&camera.lock().unwrap());
+        assert!(
+            execute(
+                &mut session,
+                limits(),
+                &profile,
+                Request::Read {
+                    path: "A:\\NEW.BIN".into(),
+                    max_bytes: 600,
+                    expected_bytes: Some(514),
+                },
+            )
+            .await
+            .is_err()
+        );
         restored(&camera.lock().unwrap());
         let Response::Entries(entries) = execute(
             &mut session,
@@ -842,6 +876,7 @@ fn a_one_byte_mode_ignores_the_rest_of_its_word() {
                     Request::Read {
                         path: "A:\\OLD.BIN".into(),
                         max_bytes: 1,
+                        expected_bytes: None,
                     },
                 )
                 .await;
@@ -889,7 +924,8 @@ fn wrong_mode_and_oversize_read_fail_without_success_receipts() {
                 &profile(),
                 Request::Read {
                     path: "A:\\OLD.BIN".into(),
-                    max_bytes: 1
+                    max_bytes: 1,
+                    expected_bytes: None,
                 }
             )
             .await
@@ -985,6 +1021,7 @@ fn an_allocation_outside_the_located_pool_is_refused_and_given_back() {
             Request::Read {
                 path: "A:\\OLD.BIN".into(),
                 max_bytes: 2,
+                expected_bytes: None,
             },
         )
         .await

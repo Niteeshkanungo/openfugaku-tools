@@ -51,15 +51,39 @@ impl AsyncSession {
             _ => unreachable!("list response"),
         }
     }
-    /// Read through EOF, refusing files above the explicit limit.
+    /// List files and subfolders of one folder (`A:\\` or `A:\\DIR`) as JSON entries with `directory` and
+    /// `read_only` flags, with the same stock card capability as `card_list`.
+    async fn card_directory(&self, capability: String, path: String) -> PyResult<String> {
+        match self
+            .card(profile(&capability)?, Request::ReadDirectory { path })
+            .await?
+        {
+            Response::Directory(entries) => {
+                serde_json::to_string(&entries).map_err(|e| PyRuntimeError::new_err(e.to_string()))
+            }
+            _ => unreachable!("directory response"),
+        }
+    }
+    /// Read through EOF, refusing files above the explicit limit. With `expected_bytes`
+    /// (1..=max_bytes) the read stops after exactly that many bytes without the
+    /// end-of-file probe, and fewer bytes arriving is an error.
+    #[pyo3(signature = (capability, path, max_bytes, expected_bytes=None))]
     async fn card_read(
         &self,
         capability: String,
         path: String,
         max_bytes: u32,
+        expected_bytes: Option<u32>,
     ) -> PyResult<Py<PyBytes>> {
         match self
-            .card(profile(&capability)?, Request::Read { path, max_bytes })
+            .card(
+                profile(&capability)?,
+                Request::Read {
+                    path,
+                    max_bytes,
+                    expected_bytes,
+                },
+            )
             .await?
         {
             Response::Bytes(data) => Ok(bytes(data)),

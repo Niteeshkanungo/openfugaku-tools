@@ -36,6 +36,9 @@ pub struct SessionInfo {
 /// a camera reset, firmware cleanup or service-mode transition.
 pub struct Session {
     core: Core<crate::trace::Observed<Backend>>,
+    /// Digest of the card capability whose identity and stock-code checks
+    /// already passed on this connection; cleared by any failed card operation.
+    card_verified: Option<[u8; 32]>,
 }
 impl Session {
     pub(crate) async fn open(
@@ -45,6 +48,7 @@ impl Session {
     ) -> Result<Self> {
         Ok(Self {
             core: Core::open(crate::trace::Observed::new(io, trace), max_reply_bytes).await?,
+            card_verified: None,
         })
     }
     pub(crate) async fn replay(
@@ -58,6 +62,7 @@ impl Session {
                 max_reply_bytes,
             )
             .await?,
+            card_verified: None,
         })
     }
     pub(crate) async fn from_peer(
@@ -71,6 +76,7 @@ impl Session {
                 max_reply_bytes,
             )
             .await?,
+            card_verified: None,
         })
     }
     /// Callback operation boundary: retain a completed raw reply so the caller
@@ -82,6 +88,12 @@ impl Session {
         self.core
             .command(request.encode(), request.reply_capacity().get(), Ok)
             .await
+    }
+    pub(crate) fn card_verified(&self) -> Option<[u8; 32]> {
+        self.card_verified
+    }
+    pub(crate) fn set_card_verified(&mut self, digest: Option<[u8; 32]>) {
+        self.card_verified = digest;
     }
     pub fn trace(&self) -> Option<crate::trace::Trace> {
         self.core.io.trace()

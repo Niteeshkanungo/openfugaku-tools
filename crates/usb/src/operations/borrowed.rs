@@ -15,6 +15,8 @@ use std::num::NonZeroU32;
 const GUARDS: usize = 2;
 /// Commands per call: output, slot, query, slot guard, captured output.
 const PER_CALL: usize = 5;
+/// Commands per call whose output is neither primed nor captured: slot, query, slot guard.
+const PER_CALL_DISCARD: usize = 3;
 /// Commands after the last call: restore both words, then verify them.
 const RESTORE: usize = 4;
 /// `Session::sequence` ceiling, counted on the expanded program.
@@ -42,7 +44,8 @@ pub struct BorrowedQueries {
     stock: Address,
     output: MemoryRange,
     original: Vec<u8>,
-    calls: Vec<(Address, DiagnosticTag, Vec<(u32, u32)>, Vec<u8>)>,
+    /// The output is `None` for a call that neither primes nor captures the output cell.
+    calls: Vec<(Address, DiagnosticTag, Vec<(u32, u32)>, Option<Vec<u8>>)>,
 }
 /// The logical program with every write split to the selected write limit.
 struct Expanded {
@@ -136,6 +139,21 @@ impl BorrowedQueries {
             expected,
         }
     }
+    fn call_size(output: &Option<Vec<u8>>) -> usize {
+        if output.is_some() {
+            PER_CALL
+        } else {
+            PER_CALL_DISCARD
+        }
+    }
+    /// Logical index of the first command of call `index`.
+    fn first_of(&self, index: usize) -> usize {
+        GUARDS
+            + self.calls[..index]
+                .iter()
+                .map(|c| Self::call_size(&c.3))
+                .sum::<usize>()
+    }
     /// Append one callback; return indices of its raw query reply and output.
     /// Restoration is appended once, by `commands()`, after the entire batch.
     pub fn call(
@@ -145,19 +163,44 @@ impl BorrowedQueries {
         statuses: Vec<(u32, u32)>,
         output: Vec<u8>,
     ) -> Result<(usize, usize)> {
-        if output.len() != self.original.len() || statuses.is_empty() || statuses.len() > 8 {
+        if output.len() != self.original.len() {
             return Err(Error::InvalidLength);
         }
-        let requested = GUARDS + PER_CALL * (self.calls.len() + 1) + RESTORE;
+        let first = self.push(callback, tag, statuses, Some(output))?;
+        Ok((first + 2, first + 4))
+    }
+    /// Append one callback whose result is not wanted: the output cell is not
+    /// primed before the query and not captured after it (two commands fewer).
+    /// The cell is still guarded before the batch and restored and verified
+    /// after it. Returns the index of the call's raw query reply.
+    pub fn call_discarding_output(
+        &mut self,
+        callback: Address,
+        tag: DiagnosticTag,
+        statuses: Vec<(u32, u32)>,
+    ) -> Result<usize> {
+        Ok(self.push(callback, tag, statuses, None)? + 1)
+    }
+    fn push(
+        &mut self,
+        callback: Address,
+        tag: DiagnosticTag,
+        statuses: Vec<(u32, u32)>,
+        output: Option<Vec<u8>>,
+    ) -> Result<usize> {
+        if statuses.is_empty() || statuses.len() > 8 {
+            return Err(Error::InvalidLength);
+        }
+        let requested = self.first_of(self.calls.len()) + Self::call_size(&output) + RESTORE;
         if requested > SEQUENCE_LIMIT as usize {
             return Err(Error::LengthLimit {
                 requested: requested as u32,
                 limit: SEQUENCE_LIMIT,
             });
         }
-        let first = GUARDS + PER_CALL * self.calls.len();
+        let first = self.first_of(self.calls.len());
         self.calls.push((callback, tag, statuses, output));
-        Ok((first + 2, first + 4))
+        Ok(first)
     }
     /// Run the batch as one checked sequence. Writes are split to the selected
     /// write limit before the first request; the replies of each call are read
@@ -176,9 +219,10 @@ impl BorrowedQueries {
         let program = expand(self.commands(), limits.write)?;
         let replies = session.sequence(program.commands, limits).await?;
         let mut results = Vec::with_capacity(self.calls.len());
-        for (index, (_, _, statuses, _)) in self.calls.iter().enumerate() {
-            let first = GUARDS + PER_CALL * index;
-            let reply = replies[program.first[first + 2]].clone();
+        for (index, (_, _, statuses, output)) in self.calls.iter().enumerate() {
+            let first = self.first_of(index);
+            let captured = output.is_some();
+            let reply = replies[program.first[first + if captured { 2 } else { 1 }]].clone();
             let status = match DiagnosticReply::decode(reply.clone(), 0x450006)?.status {
                 CommandStatus::Success => (0, 0),
                 CommandStatus::DeviceError { primary, secondary } => (primary, secondary),
@@ -186,7 +230,12 @@ impl BorrowedQueries {
             if !statuses.contains(&status) {
                 return Err(crate::error::ProtocolError::ExpectationMismatch.into());
             }
-            results.push((reply, replies[program.first[first + 4]].clone()));
+            let output = if captured {
+                replies[program.first[first + 4]].clone()
+            } else {
+                Vec::new()
+            };
+            results.push((reply, output));
         }
         Ok(results)
     }
@@ -204,11 +253,13 @@ impl BorrowedQueries {
             Self::read(self.output.address(), length, Some(self.original.clone())),
         ];
         for (callback, tag, _, output) in &self.calls {
-            commands.extend([
-                SequenceCommand::Write {
+            if let Some(output) = output {
+                commands.push(SequenceCommand::Write {
                     address: self.output.address(),
                     bytes: output.clone(),
-                },
+                });
+            }
+            commands.extend([
                 SequenceCommand::Write {
                     address: self.callback,
                     bytes: callback.0.to_le_bytes().to_vec(),
@@ -218,8 +269,10 @@ impl BorrowedQueries {
                     statuses: None,
                 },
                 Self::read(self.callback, 4, Some(callback.0.to_le_bytes().to_vec())),
-                Self::read(self.output.address(), length, None),
             ]);
+            if output.is_some() {
+                commands.push(Self::read(self.output.address(), length, None));
+            }
         }
         commands.extend([
             SequenceCommand::Write {
@@ -560,6 +613,28 @@ mod tests {
             vec![
                 (query_reply(7, (0, 0)), b"firstout".to_vec()),
                 (query_reply(9, (0, 0)), b"second!!".to_vec()),
+            ]
+        );
+        assert_eq!(script.remaining(), 0);
+    }
+
+    #[test]
+    fn a_call_that_discards_its_output_skips_priming_and_capture() {
+        let mut plan = plan();
+        let at = plan
+            .call_discarding_output(Address(0x8004), DiagnosticTag::Research(9), vec![(0, 0)])
+            .unwrap();
+        assert_eq!(at, 8, "guards 2 + captured call 5, then slot write, query");
+        // guards + 5 + 3 + restore 4
+        assert_eq!(plan.commands().len(), 14);
+        let script = expanded_script(&plan, 1, &[b"captured"]);
+        let mut session = block_on(script.begin_session(256, None)).unwrap();
+        let results = block_on(plan.invoke(&mut session, write_limit(1))).unwrap();
+        assert_eq!(
+            results,
+            vec![
+                (query_reply(7, (0, 0)), b"captured".to_vec()),
+                (query_reply(9, (0, 0)), Vec::new()),
             ]
         );
         assert_eq!(script.remaining(), 0);
