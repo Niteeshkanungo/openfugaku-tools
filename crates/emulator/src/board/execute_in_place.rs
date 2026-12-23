@@ -9,10 +9,12 @@
 //! that maps the page and resumes the slice. A page that is not wholly one
 //! such device's window is not executable, and the fault stands.
 //!
-//! The copy holds while the device's epoch stands. At each slice start, pages
-//! whose device moved its epoch return to the device's MMIO, so the next fetch
-//! reads the new contents. Keyframes save and restore with every page
-//! returned: the copies are host state, derived from device state.
+//! The copy holds while the device's epoch stands. Whenever a device access or
+//! scheduled event moves the device's epoch, the active slice ends after that
+//! access and stale pages return to the device's MMIO before the next
+//! instruction executes, so the next read or fetch sees the new contents.
+//! Keyframes save and restore with every page returned: the copies are host
+//! state, derived from device state.
 use super::{Binding, Board, XipPage, read, write};
 use fujimod_emulator_cpu::Mmio;
 
@@ -69,6 +71,7 @@ impl Board {
                     Err(returned) => format!("{error}; {returned}"),
                 });
             }
+            self.sync_xip_epochs();
             return Ok(true);
         }
         Ok(false)
@@ -152,11 +155,25 @@ impl Board {
             if let Err(error) = result {
                 page.maps.drain(..index);
                 self.xip.borrow_mut().insert(physical, page);
+                self.sync_xip_epochs();
                 return Err(error);
             }
         }
+        self.sync_xip_epochs();
         drop(page.data);
         Ok(())
+    }
+
+    fn sync_xip_epochs(&self) {
+        let mut epochs: Vec<(usize, u64)> = self
+            .xip
+            .borrow()
+            .values()
+            .map(|page| (page.device, page.epoch))
+            .collect();
+        epochs.sort_unstable();
+        epochs.dedup();
+        self.state.borrow_mut().xip_epochs = epochs;
     }
 
     /// Map `core`'s `virtual_page` back to the device behind `physical`.
