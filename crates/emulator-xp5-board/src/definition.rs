@@ -248,6 +248,7 @@ impl Definition {
             mode,
             processors: graph,
             windows,
+            imaging_view: None,
             dials: Default::default(),
             resources,
             engine,

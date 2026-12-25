@@ -12,7 +12,35 @@ stock SDK supports create/truncate. Paths are restricted to the SD0 `A:` drive.
 
 Python sessions expose `card_list`, `card_read`, `card_write` and `card_delete`.
 Pass a capability JSON document from `fujimod.catalog.card_profiles()`;
-`card_read` additionally requires an explicit maximum byte count.
+`card_read` additionally requires an explicit maximum byte count; an optional
+`expected_bytes` (1..=maximum) reads exactly that many bytes without the
+end-of-file probe and errors if the file is shorter. `card_directory` lists the
+files and subfolders of one folder.
+
+These calls work on any firmware with a card capability. A connection proves the
+camera's identity and stock code once, and the diagnostic query slot stays borrowed
+for the whole operation. Large transfers go faster where the catalog has the facts:
+
+- With `heap` in the capability, a transfer of more than two pool blocks takes one
+  large block from the firmware's own heap and gives it back at the end. When the heap
+  has no room or its code differs, the 64 KiB pool block does the same work.
+- With `upload` in the bulk facts, file bytes go up over the stock E0 pipe instead of
+  small memory writes. The first, middle and last bytes are compared before the card
+  gets them, and before an existing file is replaced. When the stock upload code differs
+  or the camera refuses the upload, memory writes do the same work.
+
+`card_read_many`, `card_write_many` and `card_delete_many` handle many small files in
+one operation and need the stock SDK mechanism. A file larger than the buffer is moved
+by itself, in more calls. A group write reads every file back. A group delete lists the
+files first, deletes only files it has just seen, and lists again: a file that is still
+there, or another file that disappeared, is an error.
+`card_receipt` tells what the last operation did.
+
+A client that disappears during an operation leaves the query slot borrowed. The next
+card operation recognizes exactly that state and restores the stock callback. Its
+buffers stay allocated until the camera restarts, because a card transfer into them may
+still be running.
+
 The library provides nusb discovery and explicit interface
 selection, C0/C2/C4 session lifecycle, D0/D1 command exchanges, information
 selectors, configuration commands, debug events and console polling, log reads,

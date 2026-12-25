@@ -379,18 +379,13 @@
               "14": 2065,
               "17": 32512,
               "2": 9761,
-              "29": 65535,
               "3": 684,
-              "30": 65535,
               "31": 0,
               "32": 0,
               "33": 0,
               "34": 0,
-              "35": 0,
-              "36": 0,
               "37": 0,
               "38": 0,
-              "39": 3,
               "4": 0,
               "47": 2200,
               "48": 1672,
@@ -412,9 +407,35 @@
               31,
               32,
               33,
-              34,
-              39
-            ]
+              34
+            ],
+            "rtc": {
+              "commit_value": 514,
+              "control": 39,
+              "initial_control": 0,
+              "initial_seconds": 0,
+              "read_high": 36,
+              "read_low": 35,
+              "retained_valid_mask": 1,
+              "stage_high": 30,
+              "stage_low": 29,
+              "initial_staged_word": 65535,
+              "strobe": {
+                "clear_from_ticks": 9721,
+                "mask": 512,
+                "set_through_ticks": 9720
+              },
+              "ticks_per_second": 54000000,
+              "valid_mask": 2,
+              "retained_commit_group": [
+                31,
+                32,
+                33,
+                34
+              ],
+              "stage_readback": true,
+              "idempotent_retained_commit": true
+            }
           }
         },
         "2": {
@@ -436,6 +457,22 @@
             "ready": {
               "pin": 4,
               "port": 0
+            },
+            "loader": {
+              "basis": "Virtual, unmeasured peer for the stabilizer's block loader, read from the X-T4 2.12 firmware; no X-T4 stabilizer was observed. The link routines are the X-S10 3.11's word for word apart from branch targets, addresses and log line numbers: read command 0xc0 (0x011f7af4), start command 0xa0 (0x011f7600), block-count frames 0x18/0xc8/0xc9 (0x011f8c34), write and read packets (0x011fb2b8, 0x011fb3b8), their completion and sum checks (0x011fa0c8, 0x011fa168, 0x011f9470) and the ready wait (0x011f6374, 0x011f6580).",
+              "block_bytes": 2048,
+              "boot_ticks": 540000,
+              "busy_ticks": 54000,
+              "erased": 255,
+              "read_command": 192,
+              "read_regions": {
+                "4": 671744
+              },
+              "write_commands": [
+                24,
+                200,
+                201
+              ]
             },
             "reset": {
               "pin": 6,

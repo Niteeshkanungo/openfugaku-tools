@@ -14,7 +14,6 @@ pub mod fskit;
 pub mod read_only;
 mod service;
 pub mod trace;
-mod transport;
 pub mod usb;
 
 use fujimod_usb::operations::card::DirectoryEntry;

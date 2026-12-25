@@ -83,6 +83,25 @@
         }
       ]
     },
+    "AdcBandTerm": {
+      "additionalProperties": false,
+      "description": "One ADC connection and the interval required on its sample.",
+      "properties": {
+        "connection_id": {
+          "description": "Body connection carrying this sample.",
+          "type": "string"
+        },
+        "interval": {
+          "$ref": "#/$defs/AdcInterval",
+          "description": "Unconditional interval tested on this sample."
+        }
+      },
+      "required": [
+        "connection_id",
+        "interval"
+      ],
+      "type": "object"
+    },
     "AdcCondition": {
       "description": "Scanner state a callback requires before an analog interval counts.",
       "oneOf": [
@@ -280,23 +299,17 @@
       ]
     },
     "AdcTerm": {
-      "additionalProperties": false,
-      "description": "One ADC connection and the band required by a compound callback.",
-      "properties": {
-        "connection_id": {
-          "description": "Body connection carrying this sample.",
-          "type": "string"
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AdcBandTerm",
+          "description": "One ADC connection and its required sample band."
         },
-        "interval": {
-          "$ref": "#/$defs/AdcInterval",
-          "description": "Unconditional interval tested on this sample."
+        {
+          "$ref": "#/$defs/GpioContactTerm",
+          "description": "One GPIO contact and its required logic level."
         }
-      },
-      "required": [
-        "connection_id",
-        "interval"
       ],
-      "type": "object"
+      "description": "One connection term required by a compound callback."
     },
     "AdditionalUiModes": {
       "additionalProperties": false,
@@ -13145,7 +13158,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "A callback whose Boolean result is the conjunction of several ADC bands.",
+          "description": "A callback whose Boolean result is the conjunction of ADC bands and optional GPIO contacts.",
           "properties": {
             "callback": {
               "description": "Located callback evaluating all terms.",
@@ -17481,6 +17494,25 @@
       ],
       "type": "object"
     },
+    "GpioContactTerm": {
+      "additionalProperties": false,
+      "description": "One GPIO connection and the logic level required on its contact.",
+      "properties": {
+        "connection_id": {
+          "description": "Body connection carrying this digital contact.",
+          "type": "string"
+        },
+        "expected_level": {
+          "description": "Logic level required on the contact.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "connection_id",
+        "expected_level"
+      ],
+      "type": "object"
+    },
     "GpioFeedback": {
       "additionalProperties": false,
       "description": "A declared electrical feedback connection between GPIO pads.",
@@ -19800,6 +19832,17 @@
             "null"
           ]
         },
+        "stabilizer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResetStabilizer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Declared in-body stabilizer controller on a XPP serial port."
+        },
         "still_development": {
           "anyOf": [
             {
@@ -19820,7 +19863,7 @@
               "type": "null"
             }
           ],
-          "description": "Declared register-file peer on a serial port."
+          "description": "Declared sub-CPU register file on a serial port."
         },
         "temperature_input": {
           "anyOf": [
@@ -21734,6 +21777,17 @@
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
+            },
+            "heap": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StockHeap"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stock C heap, when it was located: large transfers borrow a buffer there."
             },
             "kind": {
               "const": "stock_sdk",
@@ -25078,6 +25132,41 @@
         },
         {
           "additionalProperties": false,
+          "description": "Two-contact touch panel controller with HID over I2C framing on a control bus: the\nhost reads length-prefixed contact reports from the input register and the part\nraises an interrupt for each.",
+          "properties": {
+            "height": {
+              "description": "Contact coordinate domain, Y in `0..height`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "hid-touch-panel",
+              "type": "string"
+            },
+            "rotated": {
+              "description": "The panel is mounted turned by 180 degrees: the controller reports a contact at\n(x, y) as (`width` - x, `height` - y).",
+              "type": "boolean"
+            },
+            "width": {
+              "description": "Contact coordinate domain, X in `0..width`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "width",
+            "height",
+            "rotated"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Lens image-stabilizer command and status protocol.",
           "properties": {
             "commands": {
@@ -27805,6 +27894,17 @@
           "description": "Declared basis.",
           "type": "string"
         },
+        "frame_bytes": {
+          "default": null,
+          "description": "Bytes per frame the gauge exchanges: three or four. Omitted means three.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "port": {
           "description": "Serial port base address.",
           "format": "uint64",
@@ -27817,12 +27917,51 @@
             "$ref": "#/$defs/ResetSubCpuRegister"
           },
           "type": "array"
+        },
+        "select": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResetBatteryGaugeSelect"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional chip select the body raises before a gauge transfer."
         }
       },
       "required": [
         "basis",
         "port",
         "registers"
+      ],
+      "type": "object"
+    },
+    "ResetBatteryGaugeSelect": {
+      "additionalProperties": false,
+      "description": "GPIO output pad that selects a battery gauge sharing a serial port with\nother logical devices; the gauge answers only while the pad is active.",
+      "properties": {
+        "active_high": {
+          "description": "The gauge answers while the pin reads high.",
+          "type": "boolean"
+        },
+        "pin": {
+          "description": "Pin (bit of the data register) the select drives.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "port": {
+          "description": "GPIO bank whose data register carries the select.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "port",
+        "pin",
+        "active_high"
       ],
       "type": "object"
     },
@@ -30464,6 +30603,119 @@
         }
       ],
       "description": "A fixed/protocol SPI input or an explicitly unknown peer."
+    },
+    "ResetStabilizer": {
+      "additionalProperties": false,
+      "description": "Declared in-body stabilizer controller behind one X-Processor Pro\nserial port: its power output, ready pad and external interrupt line,\ndeclared delays and optional command replies.",
+      "properties": {
+        "basis": {
+          "description": "Declared basis.",
+          "type": "string"
+        },
+        "line": {
+          "description": "External interrupt line the ready pad reaches.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "poll_ticks": {
+          "description": "Guest ticks between power-output samples.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "port": {
+          "description": "Serial port base address.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "power": {
+          "description": "GPIO output the body powers the controller with: bank, register, bit.",
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          ],
+          "type": "array"
+        },
+        "ready": {
+          "description": "Ready input pad the controller drives: bank, pin.",
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          ],
+          "type": "array"
+        },
+        "ready_ticks": {
+          "description": "Guest ticks from power-on until the ready pad goes low.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "release_ticks": {
+          "description": "Guest ticks after command 0xc0 until the ready pad goes high again.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "replies": {
+          "description": "Reply data as (decimal link command id, 16-bit data) pairs;\nunlisted commands answer 0.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "basis",
+        "port",
+        "power",
+        "ready",
+        "line",
+        "ready_ticks",
+        "release_ticks",
+        "poll_ticks"
+      ],
+      "type": "object"
     },
     "ResetStabilizerLink": {
       "additionalProperties": false,
@@ -38348,6 +38600,54 @@
           "type": "string"
         }
       ]
+    },
+    "StockHeap": {
+      "additionalProperties": false,
+      "description": "The stock C heap: its `malloc(bytes)` and `free(pointer)`, and where the allocator\n(dlmalloc, as in newlib) keeps its top chunk. A chunk's size word lies 4 bytes in,\nwith bit 0 set while the chunk before it is in use; its bytes start 8 bytes in.",
+      "properties": {
+        "begin": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "code_checks": {
+          "description": "The allocator's routines and what they call. A camera where these differ keeps\nthe pool buffer.",
+          "items": {
+            "$ref": "#/$defs/CodeCheck"
+          },
+          "type": "array"
+        },
+        "end": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "free": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "malloc": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "top_cell": {
+          "description": "Address of the word that points at the top chunk.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "malloc",
+        "free",
+        "top_cell",
+        "begin",
+        "end",
+        "code_checks"
+      ],
+      "type": "object"
     },
     "StorageSlot": {
       "additionalProperties": false,

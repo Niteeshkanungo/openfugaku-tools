@@ -1325,6 +1325,21 @@ pub struct SubCpuClock {
     pub ticks_per_second: u64,
 }
 
+/// GPIO output pad that selects a battery gauge sharing a serial port with
+/// other logical devices; the gauge answers only while the pad is active.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(rename = "ResetBatteryGaugeSelect"))]
+pub struct GaugeSelect {
+    /// GPIO bank whose data register carries the select.
+    pub port: u64,
+    /// Pin (bit of the data register) the select drives.
+    pub pin: u64,
+    /// The gauge answers while the pin reads high.
+    pub active_high: bool,
+}
+
 /// Declared byte-frame register peer behind one serial port.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1338,6 +1353,12 @@ pub struct BatteryGaugeInputs {
     /// Sixteen-bit registers, named by the even command byte, that do not
     /// read zero after reset.
     pub registers: Vec<SubCpuRegister>,
+    /// Optional chip select the body raises before a gauge transfer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub select: Option<GaugeSelect>,
+    /// Bytes per frame the gauge exchanges: three or four. Omitted means three.
+    #[serde(default)]
+    pub frame_bytes: Option<u8>,
 }
 
 /// Declared serial port with nothing attached.
@@ -1964,6 +1985,59 @@ pub struct CaptureInputs {
     pub basis: String,
 }
 
+/// Declared in-body stabilizer controller behind one X-Processor Pro
+/// serial port: its power output, ready pad and external interrupt line,
+/// declared delays and optional command replies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(rename = "ResetStabilizer"))]
+pub struct StabilizerInputs {
+    /// Declared basis.
+    pub basis: String,
+    /// Serial port base address.
+    pub port: u64,
+    /// GPIO output the body powers the controller with: bank, register, bit.
+    pub power: (u64, u64, u64),
+    /// Ready input pad the controller drives: bank, pin.
+    pub ready: (u64, u64),
+    /// External interrupt line the ready pad reaches.
+    pub line: u64,
+    /// Guest ticks from power-on until the ready pad goes low.
+    pub ready_ticks: u64,
+    /// Guest ticks after command 0xc0 until the ready pad goes high again.
+    pub release_ticks: u64,
+    /// Guest ticks between power-output samples.
+    pub poll_ticks: u64,
+    /// Reply data as (decimal link command id, 16-bit data) pairs;
+    /// unlisted commands answer 0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<(u64, u64)>,
+}
+
+impl StabilizerInputs {
+    /// Check the declared pads, line and delays before board construction.
+    pub fn validate(&self) -> Result<(), String> {
+        let (bank, register, bit) = self.power;
+        let (ready_bank, pin) = self.ready;
+        if bank >= 16 || register >= 5 || bit >= 16 || ready_bank >= 16 || pin >= 16 {
+            return Err("stabilizer pad is outside the X-Processor Pro bank range".into());
+        }
+        if self.line >= 16 {
+            return Err("stabilizer line is outside the external interrupt lines".into());
+        }
+        if [self.ready_ticks, self.release_ticks, self.poll_ticks].contains(&0) {
+            return Err("stabilizer delays must be positive".into());
+        }
+        for &(id, data) in &self.replies {
+            if id >= 0x200 || data > u64::from(u16::MAX) {
+                return Err(format!("stabilizer reply {id:#x} is out of range"));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Declared hardware reset facts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -2090,9 +2164,12 @@ pub struct HardwareReset {
     /// Declared spi inputs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spi_inputs: Option<BTreeMap<String, SpiInputs>>,
-    /// Declared register-file peer on a serial port.
+    /// Declared sub-CPU register file on a serial port.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_cpu: Option<SubCpuInputs>,
+    /// Declared in-body stabilizer controller on a XPP serial port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stabilizer: Option<StabilizerInputs>,
     /// Declared USB port: the cable's VBUS pin and the link speed a host
     /// negotiates.
     #[serde(default, skip_serializing_if = "Option::is_none")]

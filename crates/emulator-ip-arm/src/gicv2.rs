@@ -451,6 +451,12 @@ impl fujimod_emulator_devices::gic::InterruptController for Gic {
         }
         Ok((self.next_irq(core).is_some(), false))
     }
+    fn sgi_pending(&self, core: usize) -> Result<bool, String> {
+        if core >= self.cores {
+            return Err("GICv2 wake targets absent processor".into());
+        }
+        Ok(self.sgi_sources[core].iter().any(|sources| *sources != 0))
+    }
     fn eligible(&self, core: usize) -> Result<Option<usize>, String> {
         if core >= self.cores {
             return Err("GICv2 output targets absent processor".into());
@@ -682,6 +688,24 @@ mod tests {
         invalid["pending"][0][5] = serde_json::json!(false);
         assert!(resumed.restore(&invalid).is_err());
         assert_eq!(resumed.save(), before);
+    }
+    #[test]
+    fn sgi_pending_reports_a_latched_sgi_even_with_the_cpu_interface_disabled() {
+        use fujimod_emulator_devices::gic::InterruptController;
+        let mut g = Gic::new(4, 64);
+        for core in 0..4 {
+            assert!(!g.sgi_pending(core).unwrap());
+        }
+        // Core 0 sends SGI 1 to cores 1..3, which have not set up their interfaces.
+        g.access(0, true, 0xf00, 4, true, 0x000e_0001).unwrap();
+        for core in 0..4 {
+            assert_eq!(g.sgi_pending(core).unwrap(), core != 0);
+            assert_eq!(g.next_irq(core), None);
+        }
+        // A pending shared interrupt is not a wake request.
+        g.set_line(40, true);
+        assert!(!g.sgi_pending(0).unwrap());
+        assert!(g.sgi_pending(4).is_err());
     }
     #[test]
     fn clearing_an_asserted_level_line_leaves_it_pending() {

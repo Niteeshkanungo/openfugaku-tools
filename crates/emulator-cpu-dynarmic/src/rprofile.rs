@@ -793,6 +793,271 @@ mod tests {
         assert_eq!(unsafe { ffi::dynarmic_get_reg(cores[0].inst, 4) }, 1);
     }
 
+    /// One exclusive in ARM or Thumb state on a core whose MPU allows
+    /// privileged code everything outside three regions: 0x2000 is read-only,
+    /// 0x3000 allows no access and 0x4000 allows privileged access only.
+    struct MpuGuest {
+        cpu: Core,
+        monitors: fujimod_emulator_cpu::exclusive::Shared,
+        thumb: bool,
+    }
+
+    impl MpuGuest {
+        const LOAD: usize = 0;
+        const STORE: usize = 1;
+        const LOAD_PAIR: usize = 2;
+        const STORE_PAIR: usize = 3;
+        const LOAD_OFFSET: usize = 4;
+        const RETURN: usize = 5;
+        const STORE_RETURN: usize = 6;
+
+        fn new(thumb: bool) -> Self {
+            let cpu = Core::new(Model::CortexR5F).unwrap();
+            let monitors = fujimod_emulator_cpu::exclusive::Shared::default();
+            let owner = monitors.lock().unwrap().register(4).unwrap();
+            cpu.set_armv7a_owner_exclusives(true).unwrap();
+            cpu.set_armv7a_exclusive_context(monitors.clone(), owner);
+            cpu.map_zeroed(0, 0x6000, 7).unwrap();
+            // Region 0 opens the code page and the page at 0x5000 to user mode.
+            for (region, base, size, permissions) in [
+                (0, 0, 0x1d, 3),
+                (1, 0x2000, 0x17, 6),
+                (2, 0x3000, 0x17, 0),
+                (3, 0x4000, 0x17, 1),
+            ] {
+                cpu.coprocessor(cp15(6, 2, 0), Some(region)).unwrap();
+                cpu.coprocessor(cp15(6, 1, 0), Some(base)).unwrap();
+                cpu.coprocessor(cp15(6, 1, 2), Some(size)).unwrap();
+                cpu.coprocessor(cp15(6, 1, 4), Some(permissions << 8))
+                    .unwrap();
+            }
+            cpu.coprocessor(cp15(1, 0, 0), Some(1)).unwrap();
+            let code: [u32; 7] = if thumb {
+                [
+                    0x0f00_e851, // ldrex r0, [r1]
+                    0x2300_e841, // strex r3, r2, [r1]
+                    0x677f_e8d1, // ldrexd r6, r7, [r1]
+                    0x6773_e8c1, // strexd r3, r6, r7, [r1]
+                    0x0f02_e851, // ldrex r0, [r1, #8]
+                    0xc000_e9b1, // rfeia r1!
+                    0xc013_e9ad, // srsia sp!, #0x13
+                ]
+            } else {
+                [
+                    0xe191_0f9f, // ldrex r0, [r1]
+                    0xe181_3f92, // strex r3, r2, [r1]
+                    0xe1b1_6f9f, // ldrexd r6, r7, [r1]
+                    0xe1a1_3f96, // strexd r3, r6, r7, [r1]
+                    0xe191_0f9f, // no offset form in ARM state
+                    0xf8b1_0a00, // rfeia r1!
+                    0xf8ed_0513, // srsia sp!, #0x13
+                ]
+            };
+            for (index, word) in code.into_iter().enumerate() {
+                cpu.write_memory(0x1000 + index as u64 * 4, &word.to_le_bytes())
+                    .unwrap();
+            }
+            for page in 2..6u32 {
+                let words = [page << 8, page << 8 | 1, page << 8 | 2];
+                let bytes: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+                cpu.write_memory(u64::from(page) << 12, &bytes).unwrap();
+            }
+            Self {
+                cpu,
+                monitors,
+                thumb,
+            }
+        }
+
+        fn set(&self, register: usize, value: u32) {
+            self.cpu
+                .write_register(arm::CORE[register], &value.to_le_bytes())
+                .unwrap();
+        }
+
+        fn get(&self, register: usize) -> u32 {
+            unsafe { ffi::dynarmic_get_reg(self.cpu.inst, register as u32) }
+        }
+
+        fn word(&self, address: u64) -> u32 {
+            let mut bytes = [0; 4];
+            self.cpu.read_memory(address, &mut bytes).unwrap();
+            u32::from_le_bytes(bytes)
+        }
+
+        /// Run one of the instructions above in `mode` with r1 at `address`.
+        fn run(&self, instruction: usize, address: u32, mode: u32) {
+            self.set(1, address);
+            self.set(3, 0xdead);
+            let cpsr = mode | if self.thumb { 0x20 } else { 0 };
+            self.cpu
+                .write_register(arm::CPSR, &cpsr.to_le_bytes())
+                .unwrap();
+            self.cpu.set_loop_window(true).unwrap();
+            self.cpu
+                .run(Run {
+                    begin: 0x1000 + instruction as u64 * 4 + u64::from(self.thumb),
+                    until: None,
+                    watchdog_us: 0,
+                    instructions: Some(1),
+                })
+                .unwrap();
+        }
+
+        /// The last instruction entered the data abort handler with this
+        /// fault, and the local reservation is gone.
+        fn assert_aborted(&self, instruction: usize, address: u32, status: u64) {
+            let cpu = &self.cpu;
+            assert_eq!(cpu.coprocessor(cp15(5, 0, 0), None).unwrap(), status);
+            assert_eq!(
+                cpu.coprocessor(cp15(6, 0, 0), None).unwrap(),
+                u64::from(address)
+            );
+            assert_eq!(self.get(15), 0x10);
+            assert_eq!(self.get(14), 0x1000 + instruction as u32 * 4 + 8);
+            assert_eq!(cpu.cpsr() & 0x3f, 0x17);
+            assert_eq!(cpu.exception_entries.get().data_abort, 1);
+            assert!(!self.monitors.lock().unwrap().active());
+        }
+    }
+
+    #[test]
+    fn exclusives_run_where_the_mpu_allows_them_in_arm_and_thumb_state() {
+        for thumb in [false, true] {
+            let core = MpuGuest::new(thumb);
+            for (mode, address) in [(0x13, 0x4000), (0x10, 0x5000)] {
+                core.set(2, 0x55);
+                core.run(MpuGuest::LOAD, address, mode);
+                assert_eq!(core.get(0), address >> 4, "thumb {thumb} mode {mode:#x}");
+                assert_eq!(core.get(15), 0x1004);
+                core.run(MpuGuest::STORE, address, mode);
+                assert_eq!((core.get(3), core.word(address.into())), (0, 0x55));
+                // The first store consumed the reservation.
+                core.set(2, 0x66);
+                core.run(MpuGuest::STORE, address, mode);
+                assert_eq!((core.get(3), core.word(address.into())), (1, 0x55));
+
+                core.run(MpuGuest::LOAD_PAIR, address, mode);
+                assert_eq!((core.get(6), core.get(7)), (0x55, address >> 4 | 1));
+                core.set(6, 0x77);
+                core.set(7, 0x88);
+                core.run(MpuGuest::STORE_PAIR, address, mode);
+                assert_eq!(core.get(3), 0);
+                assert_eq!(core.word(address.into()), 0x77);
+                assert_eq!(core.word(u64::from(address) + 4), 0x88);
+            }
+            // A read-only region still allows the load.
+            core.run(MpuGuest::LOAD, 0x2000, 0x13);
+            assert_eq!(core.get(0), 0x200);
+            assert_eq!(core.cpu.exception_entries.get().data_abort, 0);
+        }
+    }
+
+    #[test]
+    fn exclusives_the_mpu_denies_enter_the_guest_data_abort() {
+        const READ: u64 = 0x0d;
+        const WRITE: u64 = 0x80d;
+        for thumb in [false, true] {
+            for (instruction, address, mode, status) in [
+                (MpuGuest::LOAD, 0x3000, 0x13, READ),
+                (MpuGuest::LOAD_PAIR, 0x3000, 0x13, READ),
+                (MpuGuest::LOAD, 0x4000, 0x10, READ),
+                (MpuGuest::STORE, 0x2000, 0x13, WRITE),
+                (MpuGuest::STORE_PAIR, 0x2000, 0x13, WRITE),
+                (MpuGuest::STORE, 0x4000, 0x10, WRITE),
+            ] {
+                let core = MpuGuest::new(thumb);
+                // A live reservation, which the abort has to clear.
+                core.run(MpuGuest::LOAD, 0x5000, 0x13);
+                assert!(core.monitors.lock().unwrap().active());
+                let reads = [core.get(0), core.get(6), core.get(7)];
+                let before = [core.word(address.into()), core.word(address as u64 + 4)];
+                core.set(2, 0x55);
+                core.run(instruction, address, mode);
+                core.assert_aborted(instruction, address, status);
+                assert_eq!([core.get(0), core.get(6), core.get(7)], reads);
+                assert_eq!(core.get(3), 0xdead);
+                assert_eq!(
+                    [core.word(address.into()), core.word(address as u64 + 4)],
+                    before
+                );
+            }
+        }
+        // The fault address includes the Thumb immediate offset.
+        let core = MpuGuest::new(true);
+        core.run(MpuGuest::LOAD_OFFSET, 0x2ff8, 0x13);
+        core.assert_aborted(MpuGuest::LOAD_OFFSET, 0x3000, READ);
+    }
+
+    #[test]
+    fn a_background_fault_of_an_exclusive_reports_its_own_status() {
+        for thumb in [false, true] {
+            let core = MpuGuest::new(thumb);
+            core.cpu.coprocessor(cp15(6, 2, 0), Some(3)).unwrap();
+            core.cpu.coprocessor(cp15(6, 1, 2), Some(0)).unwrap();
+            core.cpu.coprocessor(cp15(6, 2, 0), Some(0)).unwrap();
+            // Region 0 now ends at 0x4000, and the background is off.
+            core.cpu.coprocessor(cp15(6, 1, 2), Some(0x1b)).unwrap();
+            core.run(MpuGuest::LOAD, 0x4000, 0x13);
+            core.assert_aborted(MpuGuest::LOAD, 0x4000, 0);
+        }
+    }
+
+    #[test]
+    fn return_state_the_mpu_denies_enters_the_guest_data_abort() {
+        for thumb in [false, true] {
+            // The first word denied, then only the second one.
+            for (base, address) in [(0x3000, 0x3000), (0x2ffc, 0x3000)] {
+                let core = MpuGuest::new(thumb);
+                core.run(MpuGuest::RETURN, base, 0x13);
+                core.assert_aborted(MpuGuest::RETURN, address, 0x0d);
+                assert_eq!(core.get(1), base);
+            }
+            for (base, address) in [(0x2000, 0x2000), (0x1ffc, 0x2000)] {
+                let core = MpuGuest::new(thumb);
+                core.cpu.set_cpsr(0x13).unwrap();
+                core.set(13, base);
+                core.cpu.set_spsr(0x6000_0010).unwrap();
+                let before = [core.word(base.into()), core.word(0x2000)];
+                core.run(MpuGuest::STORE_RETURN, 0, 0x13);
+                core.assert_aborted(MpuGuest::STORE_RETURN, address, 0x80d);
+                assert_eq!([core.word(base.into()), core.word(0x2000)], before);
+                core.cpu.set_cpsr(0x13).unwrap();
+                assert_eq!(core.get(13), base);
+            }
+        }
+    }
+
+    #[test]
+    fn a_batch_returns_to_a_thumb_it_block_with_rfe() {
+        let core = MpuGuest::new(false);
+        for (address, word) in [
+            (0x1100u64, 0xe280_0001u32), // add r0, r0, #1
+            (0x1104, 0xe280_0001),       // add r0, r0, #1
+            (0x1108, 0xf8b1_0a00),       // rfeia r1!
+            (0x1200, 0x3010_3001),       // addne r0, #1; addeq r0, #16
+            (0x5000, 0x1200),
+            (0x5004, 0x4000_1433), // Z, Supervisor, Thumb, ITE NE pending
+        ] {
+            core.cpu.write_memory(address, &word.to_le_bytes()).unwrap();
+        }
+        core.cpu.set_cpsr(0x13).unwrap();
+        core.set(0, 0);
+        core.set(1, 0x5000);
+        core.cpu.set_loop_window(true).unwrap();
+        core.cpu
+            .run(Run {
+                begin: 0x1100,
+                until: None,
+                watchdog_us: 0,
+                instructions: Some(5),
+            })
+            .unwrap();
+        // Two ARM adds, then only the EQ half of the block.
+        assert_eq!((core.get(0), core.get(1)), (18, 0x5008));
+        assert_eq!((core.get(15), core.cpu.cpsr()), (0x1204, 0x4000_0033));
+    }
+
     #[test]
     fn physical_replacement_refuses_to_split_ram_dynarmic_allocated() {
         // Splitting it would leave pieces that point into one allocation,

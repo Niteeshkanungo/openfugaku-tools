@@ -88,8 +88,8 @@
 //!   power with that output high and lowers it 2 ms later. With a loader
 //!   declared, power applied while the reset output is high starts the
 //!   controller (its loader) `loader.boot_ticks` later, and a fall of the
-//!   reset output before then starts it as before; a rise of the reset output
-//!   while powered still stops it. Both starts speak the same frames and
+//!   reset output starts it as before, returning the pad to idle until it has
+//!   booted; a rise of the reset output while powered still stops it. Both starts speak the same frames and
 //!   sessions.
 //! - Command log (observation only; replies never depend on it). Every
 //!   command frame with a nonzero id counts under its id: frames, the data
@@ -692,12 +692,12 @@ impl OutputWatcher for State {
         } else if !powered || held && (self.config.loader.is_none() || at(&reset)) {
             self.stop(pins, now);
         } else if at(&reset) && !high {
-            // The reset fell while powered: the controller boots.
-            self.start_link();
+            // The reset fell while powered: the controller boots, also when
+            // its loader already runs and holds the pad low.
+            self.stop(pins, now);
             let ready = self.config.ready;
             let low = now + self.config.boot_ticks;
             self.ready_at = Some(low);
-            pins.cancel_inputs(ready.port, ready.pin);
             let _ = pins.drive_input(low, ready.port, ready.pin, false);
         }
     }
@@ -1291,6 +1291,26 @@ mod tests {
         bytes.iter().fold(0u8, |a, b| a.wrapping_add(*b))
     }
 
+    /// Power with the reset output high starts the loader; a reset release
+    /// after it reported ready restarts the controller, so its pad reads idle
+    /// until the new boot ends.
+    #[test]
+    fn a_reset_release_after_the_loader_start_boots_again() {
+        let mut r = loader_rig();
+        r.output(5, 12, 6, true);
+        r.output(10, 0, 12, true);
+        r.output(20, 1, 14, true);
+        r.settle(520);
+        assert!(
+            !r.pad(520),
+            "the loader reports ready 500 ticks after power"
+        );
+        r.output(600, 12, 6, false);
+        r.settle(600);
+        assert!(r.pad(600), "the pad is idle while the controller boots");
+        r.settle(600 + BOOT);
+        assert!(!r.pad(600 + BOOT));
+    }
     #[test]
     fn without_a_loader_declaration_session_commands_are_plain_commands() {
         let mut r = rig();

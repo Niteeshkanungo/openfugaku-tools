@@ -1,18 +1,21 @@
-//! Choose a qualified E1 read only when its command count beats CPU reads.
-//! Qualification and borrowed publication state live for one ff80 transaction.
+//! The buffer transport of the card file operations: qualified E1 reads and E0 uploads,
+//! each chosen only when its command count beats plain memory commands.
+//! Borrowed publication state lives for one ff80 transaction.
+use crate::{
+    Limits,
+    bulk::{BulkError, BulkMapping},
+};
 use fujimod_catalog_bulk::{BulkRange, BulkSource, FirmwareBulk};
 use fujimod_usb::{
     Error, Result,
     ff80::{Session, commands::memory::DebugMemoryLimits},
-    operations::card::BufferIo,
-};
-use fujimod_workflows::{
-    Limits,
-    bulk::{BulkError, BulkMapping},
+    operations::{card::BufferIo, checks},
 };
 use std::num::NonZeroU32;
 
-pub(crate) struct Transport<'a> {
+/// Optional facts select what is accelerated: `facts` for reads through a borrowed bulk
+/// mapping, `upload` for writes into a buffer the caller owns.
+pub struct Transport<'a> {
     facts: Option<&'a FirmwareBulk>,
     limits: DebugMemoryLimits,
     cpu_bytes: u32,
@@ -20,7 +23,10 @@ pub(crate) struct Transport<'a> {
     bulk_bytes: u32,
     mapping: Option<BulkMapping>,
     upload: Option<&'a fujimod_catalog_bulk::Upload>,
-    upload_checked: bool,
+    /// Digest of the upload facts, whose code checks a connection reads once.
+    upload_proof: [u8; 32],
+    /// Whether the stock upload code is the located one; unknown until it was read.
+    upload_checked: Option<bool>,
 }
 impl<'a> Transport<'a> {
     pub fn resume(&mut self, mapping: Option<BulkMapping>) {
@@ -35,6 +41,7 @@ impl<'a> Transport<'a> {
         session: &Session,
         upload: Option<&'a fujimod_catalog_bulk::Upload>,
     ) -> Self {
+        let upload_proof = checks::sha256_bytes(format!("{upload:?}").as_bytes());
         Self {
             facts,
             limits,
@@ -51,7 +58,8 @@ impl<'a> Transport<'a> {
             bulk_bytes: session.max_reply_bytes().get(),
             mapping: None,
             upload,
-            upload_checked: false,
+            upload_proof,
+            upload_checked: session.proof(&upload_proof),
         }
     }
     fn capacity(&self) -> u32 {
@@ -133,12 +141,14 @@ impl BufferIo for Transport<'_> {
         if length == 0
             || !upload.address_alignment.is_power_of_two()
             || !address.is_multiple_of(upload.address_alignment)
-            || !fujimod_workflows::install::padded_size(length, piece)
-                .is_ok_and(|n| n.get() <= capacity)
+            || !crate::install::padded_size(length, piece).is_ok_and(|n| n.get() <= capacity)
         {
             return false;
         }
-        let qualification = if self.upload_checked {
+        if self.upload_checked == Some(false) {
+            return false;
+        }
+        let qualification = if self.upload_checked.is_some() {
             0
         } else {
             upload
@@ -163,14 +173,14 @@ impl BufferIo for Transport<'_> {
         capacity: u32,
     ) -> fujimod_usb::emulator::EndpointFuture<'a, Result<bool>> {
         Box::pin(async move {
+            use crate::install::{OwnedUpload, UploadDestination, padded_size};
             use fujimod_usb::{
                 ff80::{
                     SessionState,
                     commands::memory::{Address, MemoryRange},
                 },
-                operations::{checks, memory},
+                operations::memory,
             };
-            use fujimod_workflows::install::{OwnedUpload, UploadDestination, padded_size};
             let Some(upload) = self.upload else {
                 return Ok(false);
             };
@@ -185,7 +195,8 @@ impl BufferIo for Transport<'_> {
                     NonZeroU32::new(bytes).ok_or(Error::InvalidLength)?,
                 )
             };
-            if !self.upload_checked {
+            if self.upload_checked.is_none() {
+                let mut same = true;
                 for check in &upload.code_checks {
                     let bytes = memory::read_range(
                         session,
@@ -204,13 +215,16 @@ impl BufferIo for Transport<'_> {
                         .map(|b| format!("{b:02x}"))
                         .collect();
                     if hash != check.sha256 {
-                        return Err(Error::Card(format!(
-                            "Stock upload code differs: {}",
-                            check.name
-                        )));
+                        same = false;
+                        break;
                     }
                 }
-                self.upload_checked = true;
+                self.upload_checked = Some(same);
+                session.set_proof(self.upload_proof, same);
+                if !same {
+                    // Another upload routine than the located one: memory writes do.
+                    return Ok(false);
+                }
             }
             for guard in &upload.configuration_checks {
                 use fujimod_usb::ff80::commands::configuration::ConfigurationView;

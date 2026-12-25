@@ -1136,7 +1136,10 @@ fn xp4_flash<L: Lookup>(index: &L, firmware: &str, image_origin: u64) -> Result<
     if firmware == "gfx100s-213" {
         return gfx100s_flash(index, firmware, image_origin);
     }
-    if matches!(firmware, "xt3-511" | "xt30-201" | "xe4-201" | "xt4-212") {
+    if matches!(
+        firmware,
+        "xt3-511" | "xt30-201" | "x100v-301" | "xe4-201" | "xt4-212"
+    ) {
         return xp4_packet_flash(index, firmware, image_origin);
     }
     if firmware != "xs10-311" {
@@ -1701,6 +1704,9 @@ fn xp4_packet_flash<L: Lookup>(index: &L, firmware: &str, image_origin: u64) -> 
         ),
         "xt30-201" => (
             0x0106f1ec, 0x0106f5a0, 0x0106f02c, 0x0106fa3c, 0x010706fc, 68, 0x01503894, 0x138,
+        ),
+        "x100v-301" => (
+            0x01092f90, 0x01093344, 0x01092dd0, 0x010937e0, 0x01094180, 61, 0x01575b84, 0x138,
         ),
         "xe4-201" => (
             0x011c79d0, 0x011c7d84, 0x011c7810, 0x011c8220, 0x011c8bc0, 61, 0x01711a1c, 0x138,

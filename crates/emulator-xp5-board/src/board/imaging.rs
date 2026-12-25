@@ -1,4 +1,5 @@
 //! Shared imaging session. Register only explicit owner-fragment windows.
+use fujimod_emulator_devices::BusView;
 use fujimod_emulator_devices::graph::DeviceGraph;
 use fujimod_emulator_devices::graph::DeviceWindow;
 use fujimod_emulator_sensor_input::statistics;
@@ -554,6 +555,38 @@ pub fn register_all(
     Ok(())
 }
 
+/// Whether the window's block moves still picture data between memory buffers: the RAW writer
+/// (the sensor link's receiver), RIFP, RESZ, RZL2, the advanced-filter scaler and MIX. The input
+/// block (`imaging-preview`) is not one: it writes the statistics banks, which are boot SRAM.
+fn moves_still_pictures(window: &DeviceWindow) -> bool {
+    matches!(
+        window.kind.as_str(),
+        "imaging-receiver"
+            | "imaging-rifp"
+            | "imaging-resz"
+            | "imaging-rzl2"
+            | "imaging-filter-scaler"
+    ) || window.base == fujimod_emulator_xp5_imaging::imaging::mix::MIX_BASE
+}
+
+/// Give the still picture blocks their own view of the bus.
+pub(crate) fn assign_bus_view(
+    graph: &mut DeviceGraph,
+    windows: &[DeviceWindow],
+    view: BusView,
+) -> Result<(), String> {
+    let mut assigned = false;
+    for window in windows.iter().filter(|window| moves_still_pictures(window)) {
+        let device = graph.at(window.base)?;
+        graph.assign_bus_view(device, view)?;
+        assigned = true;
+    }
+    if !assigned {
+        return Err("imaging RAM needs an imaging block".into());
+    }
+    Ok(())
+}
+
 /// The `{register, mask}` table of the imaging-sensor window option `key`, if present.
 fn sensor_gate(options: &toml::Table, key: &str) -> Result<Option<(u16, u8)>, String> {
     let Some(value) = options.get(key) else {
@@ -672,6 +705,67 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// Only the blocks that move still picture data get the view; the input block, whose DMA
+    /// fills the statistics banks in boot SRAM, and the display keep the board's memory map.
+    #[test]
+    fn the_bus_view_goes_to_the_still_picture_blocks_only() {
+        let resolved =
+            fujimod_catalog_resolution::ResolvedConfiguration::bundled("xh2s-730").unwrap();
+        let mut windows =
+            crate::boot::device_windows(&resolved, &crate::boot::catalog_dram(&resolved)).unwrap();
+        let Some(fujimod_catalog_configuration::RunScene::Xp5(scene)) =
+            &resolved.configuration.scene
+        else {
+            panic!("the run has an XP5 scene");
+        };
+        crate::boot::apply_run_scene(&resolved, &mut windows, scene, 1_000_000_000).unwrap();
+        windows.retain(|window| {
+            window.kind.starts_with("imaging-") && window.kind != "imaging-fcnv"
+                || window.kind == "movdc"
+        });
+        let pins = fujimod_emulator_devices::xp5::pins::Pins::shared();
+        let mut graph = DeviceGraph::new();
+        register_all(&mut graph, &windows, &pins, None).unwrap();
+        assert!(graph.nodes.iter().all(|node| node.bus_view.is_none()));
+        let view = BusView::new(0xf000_0000, 0x1000_0000, 0x2_0000_0000).unwrap();
+        assign_bus_view(&mut graph, &windows, view).unwrap();
+        let mut bases = graph
+            .nodes
+            .iter()
+            .filter(|node| node.bus_view == Some(view))
+            .map(|node| node.mappings[0].base)
+            .collect::<Vec<_>>();
+        bases.sort_unstable();
+        assert_eq!(
+            bases,
+            [
+                0xff94_0000, // sensor link receivers
+                0xff94_1000,
+                0xff98_3000, // filter scaler
+                0xff98_4000, // RZL2
+                0xffd0_2000, // RIFP
+                0xffd0_c000, // RESZ
+            ]
+        );
+        let preview = graph.at(0xff97_4000).unwrap();
+        assert!(graph.nodes[preview].bus_view.is_none());
+        assert!(assign_bus_view(&mut graph, &[], view).is_err());
+    }
+
+    #[test]
+    fn mix_is_a_still_picture_block_and_other_completion_stubs_are_not() {
+        let resolved =
+            fujimod_catalog_resolution::ResolvedConfiguration::bundled("xh2s-730").unwrap();
+        let windows =
+            crate::boot::device_windows(&resolved, &crate::boot::catalog_dram(&resolved)).unwrap();
+        let stubs = windows
+            .iter()
+            .filter(|window| window.kind == "completion-stub" && moves_still_pictures(window))
+            .map(|window| window.base)
+            .collect::<Vec<_>>();
+        assert_eq!(stubs, [0xffd2_2000]);
     }
 
     /// A statistics window marked `ram` registers no device over the guest's RAM; an unmarked

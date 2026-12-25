@@ -734,6 +734,33 @@ mod tests {
     }
 
     #[test]
+    fn the_x100v_document_publishes_a_configured_alarm_wake() {
+        let restart: FirmwareRestart = serde_json::from_str(include_str!(
+            "../../../catalog/firmware/x100v/3.01/restart.generated.json"
+        ))
+        .unwrap();
+        restart.validate().unwrap();
+        let power_off = restart.mechanism.power_off.as_ref().unwrap();
+        assert!(power_off.boot_flag.is_none());
+        let wake = power_off.wake_configuration.as_ref().unwrap();
+        assert_eq!(
+            (wake.keys.as_slice(), wake.value),
+            ([0x3b5, 0x3b6].as_slice(), 1)
+        );
+        // Unlike the X-E4 and X-S10, the enable is bit 15 of register 38.
+        assert_eq!(
+            (power_off.alarm.enable, power_off.alarm.enable_value),
+            (38, 0x8000)
+        );
+        assert_eq!(staging(&restart).unwrap(), (0x02ef_9bd8, 12));
+        let expected: Vec<u8> = [0x86, WAKE_DEADLINE, 0x0102_0001]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        assert_eq!(parameters(&restart).unwrap(), expected);
+    }
+
+    #[test]
     fn the_x_t4_document_stages_its_record_and_publishes_no_power_off() {
         let restart: FirmwareRestart = serde_json::from_str(include_str!(
             "../../../catalog/firmware/xt4/2.12/restart.generated.json"

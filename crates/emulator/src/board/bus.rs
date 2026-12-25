@@ -1,7 +1,7 @@
 //! Common device dispatch, discovery ledger and causal wakeups.
 use fujimod_emulator_devices::bus::{FastReadValue, FastReadWord, HostRequest};
 use fujimod_emulator_devices::graph::{ClockGate, Mapping, Node, validate_mappings};
-use fujimod_emulator_devices::{Cx, Device, Host};
+use fujimod_emulator_devices::{BusView, Cx, Device, Host};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -175,6 +175,7 @@ struct Window {
     access_cost: super::run_report::AccessCost,
     native_dependencies: Vec<usize>,
     clock_gates: Vec<ClockGate>,
+    bus_view: Option<BusView>,
 }
 impl Window {
     fn clock_gate(&self, address: u64) -> Option<&ClockGate> {
@@ -654,6 +655,10 @@ impl Bus {
         self.known.forget();
         Ok(&mut *self.windows.get_mut(id).ok_or("no such device")?.device)
     }
+    /// The device's own view of the bus for its DMA, if it has one.
+    pub(super) fn bus_view(&self, id: usize) -> Option<BusView> {
+        self.windows.get(id).and_then(|window| window.bus_view)
+    }
     pub fn device_mut<T: Device>(&mut self, id: usize) -> Result<&mut T, String> {
         self.pass = None;
         self.known.forget();
@@ -720,6 +725,13 @@ impl Bus {
         let mut domains = BTreeMap::new();
         for (domain, indices) in groups {
             let domain = domain.ok_or("graph node without a domain")?;
+            // A domain applies host inputs without its bus, so a view would be lost there.
+            if indices
+                .iter()
+                .any(|&index| nodes[index].as_ref().is_some_and(|n| n.bus_view.is_some()))
+            {
+                return Err("a device domain cannot hold a device with a bus view".into());
+            }
             let bus = Self::from_nodes(
                 mode,
                 &mut nodes,
@@ -777,6 +789,7 @@ impl Bus {
             deadline_inputs[index] = node.deadline_inputs;
             let device = bus.register_windows(node.mappings, node.device)?;
             bus.windows[device].clock_gates = node.clock_gates;
+            bus.windows[device].bus_view = node.bus_view;
             local[index] = Some(device);
             slots[index] = Some(DeviceSlot {
                 domain: domain.clone(),
@@ -1032,6 +1045,7 @@ impl Bus {
                         mapping: *mapping,
                         id,
                         target: node.device.worker.clone(),
+                        bus_view: node.bus_view,
                     })
             })
             .collect()
@@ -1208,6 +1222,7 @@ impl Bus {
             access_cost: Default::default(),
             native_dependencies: vec![],
             clock_gates: vec![],
+            bus_view: None,
         });
         self.dependents.push(vec![]);
         self.dirty.push(false);
@@ -1510,6 +1525,38 @@ impl Bus {
                 node.clock_gate(address).is_none() && node.device.poll_stable(address, size)
             })
     }
+    /// The value a read of this register returns at `now`, and the first tick
+    /// at which it may return another one, when the model answers without
+    /// changing any state (`Device::read_without_advance`). Until that tick
+    /// only an access to the model or an event of the timeline can change it.
+    /// None also when a read could do more than return the value: its wake
+    /// pass asks a dependent whose deadline moves with the clock.
+    pub fn settled_read(&self, address: u64, size: u8, now: u64) -> Option<(u64, u64)> {
+        if self.transactions.is_some()
+            || self.mode != Mode::Strict
+            || !matches!(size, 1 | 2 | 4 | 8)
+        {
+            return None;
+        }
+        let device = self.window_at(address, size)?;
+        let node = &self.windows[device];
+        if node.clock_gate(address).is_some()
+            || !self.dependents[device]
+                .iter()
+                .all(|&id| self.windows[id].device.future_deadline_is_stable())
+        {
+            return None;
+        }
+        let validity = node.device.projected_value_until(address, size)?;
+        if validity.countdown_expiry.is_some() || validity.before <= now {
+            return None;
+        }
+        let value = node.device.read_without_advance(address, size, now)?;
+        Some((
+            value & (u64::MAX >> (64 - u32::from(size) * 8)),
+            validity.before,
+        ))
+    }
     /// The model that answers an access, as `dispatch` finds it.
     /// The device whose window answers every read of the 4 KiB page at
     /// `page` and offers it for execution (`ExecuteInPlace`), with its epoch.
@@ -1672,10 +1719,11 @@ impl Bus {
                 },
             );
             self.touch(id);
+            let bus_view = self.windows[id].bus_view;
             let device = &mut self.windows[id].device;
             let mut phase = "advance";
             let outcome = (|| {
-                let mut cx = Cx::new(host, cpu, pc, id);
+                let mut cx = Cx::new(host, cpu, pc, id).with_bus_view(bus_view);
                 device.advance(&mut cx);
                 let mut supported = false;
                 if Self::outcome(&mut cx)? {
@@ -1701,7 +1749,7 @@ impl Bus {
                 drop(cx);
                 if !supported && self.mode == Mode::Discovery {
                     phase = "continuation";
-                    let mut cx = Cx::new(host, cpu, pc, id);
+                    let mut cx = Cx::new(host, cpu, pc, id).with_bus_view(bus_view);
                     continuation =
                         device.discovery_access(&mut cx, address, size, value.map(|v| v & mask));
                     if !cx.take_posted_writes().is_empty() {
@@ -1820,7 +1868,7 @@ impl Bus {
             },
         );
         let w = &mut self.windows[device];
-        let mut cx = Cx::new(host, usize::MAX, 0, device);
+        let mut cx = Cx::new(host, usize::MAX, 0, device).with_bus_view(w.bus_view);
         if let Some(token) = token {
             w.device.event(&mut cx, token);
         } else if due {
@@ -1917,7 +1965,8 @@ impl Bus {
         }
         let publication = self.publication_before(device);
         self.touch(device);
-        let mut cx = Cx::new(host, usize::MAX, 0, device);
+        let mut cx =
+            Cx::new(host, usize::MAX, 0, device).with_bus_view(self.windows[device].bus_view);
         let result = self.windows[device]
             .device
             .complete_host_request(&mut cx, id, result);
@@ -1958,7 +2007,7 @@ impl Bus {
         self.wake_dependents(host, device)
     }
     fn advance_dependency(&mut self, host: &mut dyn Host, id: usize) -> Result<bool, String> {
-        let mut cx = Cx::new(host, usize::MAX, 0, id);
+        let mut cx = Cx::new(host, usize::MAX, 0, id).with_bus_view(self.windows[id].bus_view);
         let started = fujimod_perf::device(
             self.perf_device_id(id),
             self.windows[id].device.name(),

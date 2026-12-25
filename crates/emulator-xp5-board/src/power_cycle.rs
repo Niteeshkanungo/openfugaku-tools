@@ -188,6 +188,7 @@ mod tests {
             mode: Mode::Strict,
             processors: graph(),
             windows: windows(),
+            imaging_view: None,
             dials: Default::default(),
             resources,
             engine: RunEngine::Unicorn,

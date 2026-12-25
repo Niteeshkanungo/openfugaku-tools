@@ -11,7 +11,10 @@ use fujimod_usb::{
     ff80::{SessionState, commands::memory::DebugMemoryLimits},
     trace::{Action, Trace},
 };
-use fujimod_workflows::{Limits, flash};
+use fujimod_workflows::{
+    Limits,
+    flash::{self, Artifact},
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -19,7 +22,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     num::NonZeroU32,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -34,13 +37,6 @@ struct SpareRequest {
 #[serde(deny_unknown_fields)]
 struct PagesRequest {
     offsets: Vec<u64>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Artifact {
-    payload: flash::Payload,
-    image: String,
 }
 
 struct Sink {
@@ -146,6 +142,19 @@ fn firmware_limits(
     .for_firmware(ReferenceCatalog::bundled()?.workflow(firmware_id))?)
 }
 
+/// The reader image beside the artifact metadata. Readers that run stock code
+/// alone name none and take no image bytes.
+fn read_image(metadata: &Path, name: Option<&str>) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let Some(name) = name else {
+        return Ok(Vec::new());
+    };
+    if name.contains(['/', '\\']) {
+        return Err("Image must be beside the artifact metadata".into());
+    }
+    let directory = metadata.parent().ok_or("Artifact directory")?;
+    Ok(fs::read(directory.join(name))?)
+}
+
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let mut spare = None;
@@ -171,15 +180,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let metadata = PathBuf::from(&args[0]);
     let artifact: Artifact = serde_json::from_slice(&fs::read(&metadata)?)?;
-    if artifact.image.contains(['/', '\\']) {
-        return Err("Image must be beside the artifact metadata".into());
-    }
-    let image = fs::read(
-        metadata
-            .parent()
-            .ok_or("Artifact directory")?
-            .join(&artifact.image),
-    )?;
+    let image = read_image(&metadata, artifact.image.as_deref())?;
     let selected = ReferenceCatalog::bundled()?.resolve_firmware(artifact.payload.firmware_id())?;
     let bulk = selected.bulk.ok_or("Missing bulk facts")?;
     let flash = selected.flash.ok_or("Missing flash facts")?;
@@ -546,6 +547,19 @@ mod tests {
         );
         drop(sink);
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn only_an_artifact_that_names_an_image_reads_one() {
+        let directory = std::env::temp_dir().join(format!("flash-image-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let metadata = directory.join("reader.json");
+        fs::write(directory.join("reader.bin"), b"code").unwrap();
+        assert!(read_image(&metadata, None).unwrap().is_empty());
+        assert_eq!(read_image(&metadata, Some("reader.bin")).unwrap(), b"code");
+        assert!(read_image(&metadata, Some("absent.bin")).is_err());
+        assert!(read_image(&metadata, Some("../reader.bin")).is_err());
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

@@ -11971,6 +11971,17 @@
             "null"
           ]
         },
+        "stabilizer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResetStabilizer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Declared in-body stabilizer controller on a XPP serial port."
+        },
         "still_development": {
           "anyOf": [
             {
@@ -11991,7 +12002,7 @@
               "type": "null"
             }
           ],
-          "description": "Declared register-file peer on a serial port."
+          "description": "Declared sub-CPU register file on a serial port."
         },
         "temperature_input": {
           "anyOf": [
@@ -14437,6 +14448,17 @@
           "description": "Declared basis.",
           "type": "string"
         },
+        "frame_bytes": {
+          "default": null,
+          "description": "Bytes per frame the gauge exchanges: three or four. Omitted means three.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "port": {
           "description": "Serial port base address.",
           "format": "uint64",
@@ -14449,12 +14471,51 @@
             "$ref": "#/$defs/ResetSubCpuRegister"
           },
           "type": "array"
+        },
+        "select": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResetBatteryGaugeSelect"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional chip select the body raises before a gauge transfer."
         }
       },
       "required": [
         "basis",
         "port",
         "registers"
+      ],
+      "type": "object"
+    },
+    "ResetBatteryGaugeSelect": {
+      "additionalProperties": false,
+      "description": "GPIO output pad that selects a battery gauge sharing a serial port with\nother logical devices; the gauge answers only while the pad is active.",
+      "properties": {
+        "active_high": {
+          "description": "The gauge answers while the pin reads high.",
+          "type": "boolean"
+        },
+        "pin": {
+          "description": "Pin (bit of the data register) the select drives.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "port": {
+          "description": "GPIO bank whose data register carries the select.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "port",
+        "pin",
+        "active_high"
       ],
       "type": "object"
     },
@@ -17096,6 +17157,119 @@
         }
       ],
       "description": "A fixed/protocol SPI input or an explicitly unknown peer."
+    },
+    "ResetStabilizer": {
+      "additionalProperties": false,
+      "description": "Declared in-body stabilizer controller behind one X-Processor Pro\nserial port: its power output, ready pad and external interrupt line,\ndeclared delays and optional command replies.",
+      "properties": {
+        "basis": {
+          "description": "Declared basis.",
+          "type": "string"
+        },
+        "line": {
+          "description": "External interrupt line the ready pad reaches.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "poll_ticks": {
+          "description": "Guest ticks between power-output samples.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "port": {
+          "description": "Serial port base address.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "power": {
+          "description": "GPIO output the body powers the controller with: bank, register, bit.",
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          ],
+          "type": "array"
+        },
+        "ready": {
+          "description": "Ready input pad the controller drives: bank, pin.",
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          ],
+          "type": "array"
+        },
+        "ready_ticks": {
+          "description": "Guest ticks from power-on until the ready pad goes low.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "release_ticks": {
+          "description": "Guest ticks after command 0xc0 until the ready pad goes high again.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "replies": {
+          "description": "Reply data as (decimal link command id, 16-bit data) pairs;\nunlisted commands answer 0.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "basis",
+        "port",
+        "power",
+        "ready",
+        "line",
+        "ready_ticks",
+        "release_ticks",
+        "poll_ticks"
+      ],
+      "type": "object"
     },
     "ResetStabilizerLink": {
       "additionalProperties": false,

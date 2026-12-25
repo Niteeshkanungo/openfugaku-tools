@@ -10,6 +10,11 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+/// Functional upper bound for one sensor DMA frame (256 MiB: accommodates
+/// 102 MP medium-format 16-bit RAW frames at ~204 MiB while refusing runaway
+/// guest strides or heights).
+const MAX_FUNCTIONAL_DMA_BYTES: u64 = 256 * 1024 * 1024;
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SensorState {
     pub registers: BTreeMap<u16, u8>,
@@ -40,6 +45,9 @@ pub struct SensorState {
     /// last one was written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier_still_raws: Vec<StillRaw>,
+    /// How many still pictures were written at each buffer address.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    still_writes: BTreeMap<u64, u64>,
     /// The still channel's destination was programmed and no frame has used it yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub still_programmed: bool,
@@ -104,6 +112,7 @@ impl Default for SensorState {
             movie_raws: Vec::new(),
             movie_field: None,
             earlier_still_raws: Vec::new(),
+            still_writes: BTreeMap::new(),
             still_programmed: false,
             second_programmed: false,
             unit_running: false,
@@ -130,6 +139,11 @@ impl SensorState {
             .len()
             .saturating_sub(EARLIER_STILL_RAWS);
         self.earlier_still_raws.drain(..excess);
+        self.replace_still_raw(picture);
+    }
+    /// Make `picture` the last still channel picture without keeping the previous one.
+    fn replace_still_raw(&mut self, picture: StillRaw) {
+        *self.still_writes.entry(picture.address).or_default() += 1;
         self.still_raw = Some(picture);
     }
 }
@@ -193,6 +207,12 @@ pub struct ImageRoutes {
 /// in its active area: the first `optical_black.0` samples of every line and the first
 /// `optical_black.1` lines are optical black (1024), and the scene is rendered at the size of
 /// the rest, site (0, 0) still at the destination.
+///
+/// Two units. X-H2S 7.30 reads one still frame out through both RAW DMA units, each with every
+/// other line: 6300x2154 16-bit samples at pitch 0x6300, unit 3 at 0x17ca0c638 and unit 2 half
+/// a pitch (0x3180) further. That exact shape ([`Sensor::still_unit_picture`]) is one picture
+/// of twice the lines at half the pitch: each unit writes its own lines of one scene, and the
+/// still channel records the whole picture.
 /// The picture a sensor sees on its board, given a device context: normally
 /// [`fujimod_emulator_imaging::frame::still_scene`], the board's picture or colour bars.
 pub type ScenePicker = fn(&Cx<'_>) -> Arc<Scene>;
@@ -660,6 +680,20 @@ impl Sensor {
             .copied()
             .or(s.still_raw)
     }
+    /// The still picture that holds `address`: its buffer address and how many pictures were
+    /// written there. The count changes when a new picture reuses the buffer.
+    pub fn still_written_at(&self, address: u64) -> Option<(u64, u64)> {
+        let s = self.0.lock().unwrap();
+        let picture = s
+            .still_raw
+            .iter()
+            .chain(s.earlier_still_raws.iter().rev())
+            .find(|r| (r.address..r.end()).contains(&address))?;
+        Some((
+            picture.address,
+            s.still_writes.get(&picture.address).copied().unwrap_or(0),
+        ))
+    }
     pub fn image_reg(&self, offset: u64) -> u32 {
         self.0
             .lock()
@@ -799,6 +833,54 @@ impl Sensor {
             exposure: self.relative_exposure(),
         })
     }
+    /// The picture two 16-bit RAW DMA units write together when the still channel is modelled
+    /// (see [`StillChannel`]): equal size and pitch, destinations half a pitch apart, and half
+    /// a pitch holds a line. The unit at the lower address has the even lines: only then does
+    /// one reader at half the pitch see the lines in order. X-H2S 7.30 RIFP reads so, from line
+    /// 132 and sample 36 of the lower address up to the last line of both units.
+    fn still_unit_picture(&self, s: &SensorState, channel: usize) -> Option<StillRaw> {
+        let still = self.3?;
+        let reg = |o| s.image.get(&o).copied().unwrap_or(0);
+        let unit = |base: u64| {
+            (
+                u64::from(reg(base + 0x10)) | (u64::from(reg(base + 0x0c) & 7) << 32),
+                (
+                    reg(base + 4) & 0x7fff,
+                    reg(base + 8) & 0x7fff,
+                    u64::from(reg(base + 0x18)),
+                ),
+            )
+        };
+        let bases = [[0x40, 0xc0][channel], [0xc0, 0x40][channel]];
+        let [(address, shape), (peer_address, peer_shape)] = bases.map(unit);
+        let (width, lines, stride) = shape;
+        let pitch = stride / 2;
+        if shape != peer_shape
+            || address == 0
+            || peer_address == 0
+            || width == 0
+            || lines == 0
+            || !stride.is_multiple_of(4)
+            || address.abs_diff(peer_address) != pitch
+            || pitch < u64::from(width) * 2
+            || bases.iter().any(|b| {
+                still.sixteen_bit_codes >> (reg(b + 0x1c) >> 16 & 7) & 1 == 0
+                    || reg(b + 0x14) & 7 != 0
+                    || reg(b + SECOND_LANE.enable) & 1 != 0
+            })
+        {
+            return None;
+        }
+        Some(StillRaw {
+            address: address.min(peer_address),
+            pitch,
+            width,
+            lines: lines * 2,
+            packed12: false,
+            phase: (0, 0),
+            exposure: self.relative_exposure(),
+        })
+    }
     pub fn frame(&self, cx: &mut Cx<'_>, channel: usize) -> Result<(), String> {
         let Some(routes) = self.1 else { return Ok(()) };
         let Some(dma) = routes.dma else { return Ok(()) };
@@ -847,7 +929,7 @@ impl Sensor {
             ));
         }
         let size = stride * u64::from(height - 1) + line;
-        if size > 128 * 1024 * 1024 {
+        if size > MAX_FUNCTIONAL_DMA_BYTES {
             return Err("receiver frame exceeds functional DMA limit".into());
         }
         if let Some((picture, scene)) = movie.zip(self.6) {
@@ -878,6 +960,10 @@ impl Sensor {
             } else {
                 s.movie_field = Some((channel, cx.now(), picture));
             }
+        } else if let Some((picture, still)) = self.still_unit_picture(&s, channel).zip(self.3) {
+            // The still channel's own frame records the picture.
+            let scene = (still.scene)(cx);
+            write_unit_lines(cx, &scene, channel, address, &picture, still.optical_black)?;
         } else if let Some(readout) = self.7.filter(|r| !packed12 && height >= r.min_lines) {
             let exposure = self.relative_exposure();
             let scene = (readout.scene)(cx);
@@ -993,7 +1079,7 @@ impl Sensor {
                 reg(0x08)
             ));
         }
-        if pitch * u64::from(lines - 1) + line > 128 * 1024 * 1024 {
+        if pitch * u64::from(lines - 1) + line > MAX_FUNCTIONAL_DMA_BYTES {
             return Err("still RAW frame exceeds functional DMA limit".into());
         }
         let second_lane = (s.second_programmed && reg(SECOND_LANE.enable) & 1 != 0).then(|| {
@@ -1054,6 +1140,16 @@ impl Sensor {
                 exposure,
             };
             (0, 0, picture, second)
+        } else if let Some(picture) = self.still_unit_picture(&s, still.channel) {
+            let (left, top) = write_unit_lines(
+                cx,
+                &scene,
+                still.channel,
+                address,
+                &picture,
+                still.optical_black,
+            )?;
+            (left, top, picture, false)
         } else {
             let (left, top) = write_scene(
                 cx,
@@ -1109,7 +1205,7 @@ impl Sensor {
         if s.still_raw.is_some_and(|last| {
             last.address == picture.address && last.pitch == picture.pitch && fields.is_some()
         }) {
-            s.still_raw = Some(picture);
+            s.replace_still_raw(picture);
         } else {
             s.record_still_raw(picture);
         }
@@ -1217,6 +1313,55 @@ fn write_scene(
             cx.ram_write(address + pitch * y as u64, bytes)
         },
     )?;
+    Ok((left, top))
+}
+/// Write the lines of `scene` that RAW DMA unit `channel`, with its destination at `address`,
+/// has in the 16-bit `picture` two units write together ([`Sensor::still_unit_picture`]): the
+/// even lines at the picture's address, otherwise the odd ones. The margins are those of the
+/// whole picture, as in [`write_scene`]. Returns the margins used.
+fn write_unit_lines(
+    cx: &mut Cx<'_>,
+    scene: &Scene,
+    channel: usize,
+    address: u64,
+    picture: &StillRaw,
+    optical_black: (u32, u32),
+) -> Result<(usize, usize), String> {
+    let (width, lines) = (picture.width as usize, picture.lines as usize);
+    let (left, top) = (optical_black.0 as usize, optical_black.1 as usize);
+    let (left, top) = if width > 2 * left && lines > 2 * top {
+        (left, top)
+    } else {
+        (0, 0)
+    };
+    let parity = usize::from(address != picture.address);
+    let line_address = |y: usize| picture.address + picture.pitch * y as u64;
+    let lit = picture.exposure * fujimod_emulator_imaging::frame::scene_luminance(cx);
+    let lut = xtrans::Response::xt5(lit).mosaic_lut();
+    let mut samples = xtrans::BLACK.to_le_bytes().repeat(width);
+    for y in (parity..top).step_by(2) {
+        cx.ram_write(line_address(y), &samples)?;
+    }
+    fujimod_emulator_imaging::frame::render_rgb_lines(
+        scene,
+        width - left,
+        lines - top,
+        |y, rgb| {
+            let y = y + top;
+            if y % 2 != parity {
+                return Ok(());
+            }
+            xtrans::mosaic_line_with(rgb, (y, left), &mut samples[2 * left..], &lut);
+            cx.ram_write(line_address(y), &samples)
+        },
+    )?;
+    cx.log(&format!(
+        "RAW DMA channel {channel}: {} lines of one {width}x{lines} X-Trans 16-bit scene at {:#x} \
+         pitch {:#x}, written by two units",
+        ["even", "odd"][parity],
+        picture.address,
+        picture.pitch
+    ));
     Ok((left, top))
 }
 /// Write the lines of `scene` that belong to one field of an interleaved packed 12-bit
@@ -2786,6 +2931,129 @@ mod tests {
         assert_ne!(line(&host, 2), vec![0x55; 24]);
         assert_eq!(sensor.image_reg(0xe4), 2);
     }
+    /// A sensor with the still channel on unit 1, movie lanes on, `optical_black` margins and
+    /// both units programmed as `(address, pitch)` for 24 samples x 8 lines, format code 5.
+    fn two_units(units: [(u32, u32); 2], optical_black: (u32, u32)) -> (Sensor, RecordingHost) {
+        let sensor = Sensor::new(
+            Some(ImageRoutes {
+                dma: Some([162, 163]),
+                timing: [166, 164],
+                line_stride: true,
+                frame_start_pulse: None,
+            }),
+            gates((0x59, 4)),
+        )
+        .with_still_channel(StillChannel {
+            channel: 1,
+            sixteen_bit_codes: 1 << 5,
+            scene: bars,
+            optical_black,
+        })
+        .with_interleaved_raw12(bars);
+        let mut host = RecordingHost {
+            ram: vec![0x55; 0x800],
+            ram_base: 0x1_0000_0000,
+            ..Default::default()
+        };
+        for (base, (address, pitch)) in [0x40, 0xc0].into_iter().zip(units) {
+            for (offset, value) in [
+                (0x04, 24),
+                (0x08, 8),
+                (0x0c, 1),
+                (0x10, address),
+                (0x18, pitch),
+                (0x1c, 5 << 16),
+                (0x20, 0xf),
+                (0x00, 1),
+            ] {
+                sensor.image_write(&mut Cx::new(&mut host, 0, 0, 0), base + offset, value);
+            }
+        }
+        (sensor, host)
+    }
+    fn two_unit_frame(sensor: &Sensor, host: &mut RecordingHost) {
+        for channel in 0..2 {
+            sensor.frame_start(channel);
+        }
+        for channel in 0..2 {
+            sensor.frame(&mut Cx::new(host, 0, 0, 0), channel).unwrap();
+        }
+    }
+    /// X-H2S 7.30: two 16-bit units half a pitch apart hold every other line of one scene,
+    /// the lower address the even ones, whichever unit has it. Nothing of the ramp is left.
+    #[test]
+    fn two_16_bit_still_units_half_a_pitch_apart_share_one_scene() {
+        const BASE: u64 = 0x1_0000_0000;
+        let (pitch, width, lines) = (0x34usize, 24u32, 16u32);
+        for black in [(0, 0), (6, 6)] {
+            for units in [[(0x34, 0x68), (0, 0x68)], [(0, 0x68), (0x34, 0x68)]] {
+                let (sensor, mut host) = two_units(units, black);
+                two_unit_frame(&sensor, &mut host);
+                // The same picture written as one frame of all the lines.
+                let mut whole = RecordingHost {
+                    ram: vec![0x55; 0x800],
+                    ram_base: BASE,
+                    ..Default::default()
+                };
+                super::write_scene(
+                    &mut Cx::new(&mut whole, 0, 0, 0),
+                    &fujimod_emulator_imaging::frame::Scene::Bars,
+                    (BASE, pitch as u64),
+                    (width, lines),
+                    false,
+                    black,
+                    xtrans::Response::xt5(1.),
+                )
+                .unwrap();
+                assert!(host.ram == whole.ram, "units {units:x?} black {black:?}");
+                let picture = StillRaw {
+                    address: BASE,
+                    pitch: pitch as u64,
+                    width,
+                    lines,
+                    ..Default::default()
+                };
+                assert_eq!(sensor.still_raw(), Some(picture));
+                assert!(sensor.0.lock().unwrap().earlier_still_raws.is_empty());
+                // A reader at half the unit pitch, from an odd line, finds it.
+                let inside = BASE + 3 * pitch as u64 + 12;
+                assert!(picture.contains(inside, pitch as u64));
+                assert_eq!(
+                    (sensor.image_reg(0x64), sensor.image_reg(0xe4)),
+                    (1, 2),
+                    "each unit reports its own frame"
+                );
+            }
+        }
+    }
+    /// Units that aren't exactly half a pitch apart stay two frames (the still channel's scene
+    /// and the ramp), and packed 12-bit units stay one movie picture beside the still channel.
+    #[test]
+    fn other_two_unit_layouts_keep_their_frames() {
+        const BASE: u64 = 0x1_0000_0000;
+        let (sensor, mut host) = two_units([(0x400, 0x68), (0, 0x68)], (0, 0));
+        two_unit_frame(&sensor, &mut host);
+        assert_eq!(&host.ram[0x400..0x408], &[0, 0, 31, 0, 62, 0, 93, 0]);
+        assert_eq!(&host.ram[0x34..0x68], &[0x55; 0x34]);
+        assert_eq!(
+            sensor.still_raw(),
+            Some(StillRaw {
+                address: BASE,
+                pitch: 0x68,
+                width: 24,
+                lines: 8,
+                ..Default::default()
+            })
+        );
+        // Half a pitch (40 bytes) holds a packed 12-bit line of 36 bytes, not a 16-bit one.
+        let (sensor, _) = two_units([(40, 80), (0, 80)], (0, 0));
+        let s = sensor.0.lock().unwrap();
+        assert!(sensor.still_unit_picture(&s, 0).is_none());
+        assert!(sensor.still_unit_picture(&s, 1).is_none());
+        let movie = sensor.movie_picture(&s, 0, BASE + 40, 24, 8, 80).unwrap();
+        assert!(movie.packed12);
+        assert_eq!((movie.address, movie.pitch, movie.lines), (BASE, 40, 16));
+    }
     trait RevFind {
         fn rev_find(&self, irq: u32) -> bool;
     }
@@ -2916,6 +3184,168 @@ mod tests {
         sensor.image_write(&mut Cx::new(&mut host, 0, 0, 0), 0x58, 4);
         sensor.frame_start(0);
         assert!(sensor.frame(&mut Cx::new(&mut host, 0, 0, 0), 0).is_err());
+    }
+    #[test]
+    fn functional_dma_limit_accepts_medium_format_frames_and_refuses_above_256_mib() {
+        #[derive(Default)]
+        struct CountingHost {
+            ram_base: u64,
+            ram_len: u64,
+            writes: usize,
+            max_end: u64,
+            irqs: Vec<(u32, bool)>,
+        }
+        impl fujimod_emulator_devices::Host for CountingHost {
+            fn now(&self) -> u64 {
+                0
+            }
+            fn schedule(&mut self, _: usize, _: u64, _: u64) {}
+            fn set_irq(&mut self, line: u32, level: bool) {
+                self.irqs.push((line, level));
+            }
+            fn raise_irq(&mut self, _: usize, _: u32) -> Result<(), String> {
+                Ok(())
+            }
+            fn set_core_irq(&mut self, _: usize, _: u32, _: bool) -> Result<(), String> {
+                Ok(())
+            }
+            fn reset_core(&mut self, _: usize, _: bool) -> Result<(), String> {
+                Ok(())
+            }
+            fn ram_read(&self, _: u64, out: &mut [u8]) -> Result<(), String> {
+                out.fill(0);
+                Ok(())
+            }
+            fn ram_write(&mut self, address: u64, bytes: &[u8]) -> Result<(), String> {
+                let end = address
+                    .checked_add(bytes.len() as u64)
+                    .ok_or("RAM write overflow")?;
+                if address < self.ram_base || end > self.ram_base + self.ram_len {
+                    return Err("outside RAM".into());
+                }
+                self.writes += 1;
+                self.max_end = self.max_end.max(end);
+                Ok(())
+            }
+            fn record(&mut self, _: fujimod_emulator_devices::Record) {}
+        }
+
+        let base_addr = 0x1000_0000u64;
+        let medium_format_stride = 204 * 1024 * 1024u32; // >128 MiB, <256 MiB (~204 MiB GFX frame)
+        let oversized_stride = 256 * 1024 * 1024u32; // stride * (2 - 1) + 8 > 256 MiB
+
+        // Receiver DMA path: accepts ~204 MiB frame and refuses >256 MiB.
+        let receiver = Sensor::new(
+            Some(ImageRoutes {
+                dma: Some([97, 98]),
+                timing: [102, 100],
+                line_stride: true,
+                frame_start_pulse: None,
+            }),
+            gates((0x59, 4)),
+        );
+        let mut host = CountingHost {
+            ram_base: base_addr,
+            ram_len: 300 * 1024 * 1024,
+            ..Default::default()
+        };
+        for (offset, value) in [
+            (0x40, 1),
+            (0x44, 4),
+            (0x48, 2),
+            (0x50, base_addr as u32),
+            (0x58, medium_format_stride),
+            (0x60, 1),
+        ] {
+            receiver.image_write(&mut Cx::new(&mut host, 0, 0, 0), offset, value);
+        }
+        receiver.frame_start(0);
+        receiver.frame(&mut Cx::new(&mut host, 0, 0, 0), 0).unwrap();
+        assert_eq!(host.writes, 2);
+        assert_eq!(
+            host.max_end,
+            base_addr + u64::from(medium_format_stride) + 8
+        );
+        assert!(host.irqs.iter().rev().find(|(i, _)| *i == 97).unwrap().1);
+
+        receiver.image_write(&mut Cx::new(&mut host, 0, 0, 0), 0x58, oversized_stride);
+        receiver.frame_start(0);
+        let err = receiver
+            .frame(&mut Cx::new(&mut host, 0, 0, 0), 0)
+            .unwrap_err();
+        assert!(
+            err.contains("receiver frame exceeds functional DMA limit"),
+            "{err}"
+        );
+
+        // Still RAW DMA path: accepts ~204 MiB frame and refuses >256 MiB.
+        let still = Sensor::new(
+            Some(ImageRoutes {
+                dma: Some([97, 98]),
+                timing: [102, 100],
+                line_stride: true,
+                frame_start_pulse: None,
+            }),
+            gates((0x59, 4)),
+        )
+        .with_still_channel(StillChannel {
+            channel: 1,
+            sixteen_bit_codes: 1 << 5,
+            scene: bars,
+            optical_black: (0, 0),
+        });
+        let mut still_host = CountingHost {
+            ram_base: base_addr,
+            ram_len: 300 * 1024 * 1024,
+            ..Default::default()
+        };
+        for (offset, value) in [
+            (0xdc, 5 << 16),
+            (0xc4, 4),
+            (0xc8, 2),
+            (0xcc, 0),
+            (0xd0, base_addr as u32),
+            (0xd4, 0),
+            (0xd8, medium_format_stride),
+            (0xe0, 2),
+            (0xc0, 1),
+        ] {
+            still.image_write(&mut Cx::new(&mut still_host, 0, 0, 0), offset, value);
+        }
+        still.frame_start(1);
+        still
+            .frame(&mut Cx::new(&mut still_host, 0, 0, 0), 1)
+            .unwrap();
+        assert_eq!(still_host.writes, 2);
+        assert_eq!(
+            still_host.max_end,
+            base_addr + u64::from(medium_format_stride) + 8
+        );
+        assert!(
+            still_host
+                .irqs
+                .iter()
+                .rev()
+                .find(|(i, _)| *i == 98)
+                .unwrap()
+                .1
+        );
+
+        for (offset, value) in [
+            (0xdc, 5 << 16),
+            (0xd0, base_addr as u32),
+            (0xd8, oversized_stride),
+        ] {
+            still.image_write(&mut Cx::new(&mut still_host, 0, 0, 0), offset, value);
+        }
+        still.frame_start(1);
+        let err = still
+            .frame(&mut Cx::new(&mut still_host, 0, 0, 0), 1)
+            .unwrap_err();
+        assert!(
+            err.contains("still RAW frame exceeds functional DMA limit"),
+            "{err}"
+        );
     }
     #[test]
     fn packet_lists_read_gate_cancel_and_exact_deadline_are_program_independent() {

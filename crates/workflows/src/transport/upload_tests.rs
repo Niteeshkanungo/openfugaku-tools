@@ -255,3 +255,19 @@ fn setup_with_configuration_effects_is_skipped_when_its_ram_only_precondition_is
         "no pointer or configuration writes and no E0"
     );
 }
+
+#[test]
+fn another_upload_routine_than_the_located_one_leaves_the_bytes_to_memory_writes() {
+    block_on(async {
+        let (mut session, script) = session(read(0x9000, b"edoc"));
+        let upload = upload();
+        for _ in 0..2 {
+            // Read once per connection, also by the next transaction's transport.
+            let mut io = Transport::new(None, limits(), &session, Some(&upload));
+            let sent = io.write_owned(&mut session, 0x4000, &[0x5a; 70], 128).await;
+            assert!(!sent.unwrap());
+        }
+        assert_eq!(session.state(), SessionState::Ready);
+        assert_eq!(script.remaining(), 0);
+    });
+}

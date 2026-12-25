@@ -55,10 +55,24 @@
       "encoding": "method4"
     },
     {
-      "address": 40206336,
-      "size": 11026432,
-      "sha256": "3cc60a5d2d9505878bf885496ea1b186850a578911715a9237ba9fdedeac472b",
-      "dat_offset": 9437812,
+      "address": 9764864,
+      "size": 1024,
+      "sha256": "606e0d3c90a8bd05fa2d2e2e5c8265e15075e3dc3d29c1f0f04d965e18915e84",
+      "dat_offset": 1180276,
+      "encoding": "raw"
+    },
+    {
+      "address": 9765888,
+      "size": 234176,
+      "sha256": "e83d68ad18d4dd7ee6026754a1b89c99782dc69da3d194a2d02dc15f42f9b422",
+      "dat_offset": 1245812,
+      "encoding": "raw"
+    },
+    {
+      "address": 10814464,
+      "size": 234176,
+      "sha256": "7e324b3a7354d9e89b4b5cefa93a6784ab908d44119b9b9f862f7e86375d81e4",
+      "dat_offset": 1770100,
       "encoding": "raw"
     },
     {
@@ -76,17 +90,10 @@
       "encoding": "raw"
     },
     {
-      "address": 9765888,
-      "size": 234176,
-      "sha256": "e83d68ad18d4dd7ee6026754a1b89c99782dc69da3d194a2d02dc15f42f9b422",
-      "dat_offset": 1245812,
-      "encoding": "raw"
-    },
-    {
-      "address": 10814464,
-      "size": 234176,
-      "sha256": "7e324b3a7354d9e89b4b5cefa93a6784ab908d44119b9b9f862f7e86375d81e4",
-      "dat_offset": 1770100,
+      "address": 40206336,
+      "size": 11026432,
+      "sha256": "3cc60a5d2d9505878bf885496ea1b186850a578911715a9237ba9fdedeac472b",
+      "dat_offset": 9437812,
       "encoding": "raw"
     }
   ],
@@ -276,6 +283,6 @@
     "sha256": "8ae5d1a21466b0d70531f56cd4f96cc04befb70967b58eb2ae4ef13c1242a6b2"
   },
   "assets": [
-    "xt20-211-statistics-window"
+    "xh1-215-statistics-window"
   ]
 }

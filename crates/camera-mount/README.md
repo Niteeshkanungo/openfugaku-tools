@@ -179,7 +179,9 @@ aperture. Preserving pattern sources use the live registered capacity up to
 the host transfer budget; the 64 KiB generated pattern size does not cap E1.
 The adapter keeps requests together up to 64 MiB for memory and 8 MiB for SD per transaction rather than
 reopening and requalifying every 128 KiB. Small control reads use CPU commands when cheaper. Stock SDK file
-buffers use their checked E1 source pair for larger reads.
+buffers use their checked E1 source pair for larger reads. Where the card capability has
+the located stock heap, a transaction that moves more than 128 KiB takes a block from it
+and moves up to 1 MiB per file call.
 
 Owned SD buffers use E0 uploads when a checked upload destination contract is
 published in the shared bulk capability and complete padded pieces fit the

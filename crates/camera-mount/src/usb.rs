@@ -1,6 +1,6 @@
 //! The worker releases idle ff80 sessions. Consecutive large reads may share
 //! one bounded burst; every file handle is closed before its reply.
-use crate::{Device, Region, Result, transport::Transport};
+use crate::{Device, Region, Result};
 use fujimod_catalog::ReferenceCatalog;
 use fujimod_catalog_bulk::FirmwareBulk;
 use fujimod_usb::{
@@ -17,6 +17,7 @@ use fujimod_usb::{
         memory,
     },
 };
+use fujimod_workflows::transport::Transport;
 use futures_lite::future::block_on;
 use std::{
     num::NonZeroU32,

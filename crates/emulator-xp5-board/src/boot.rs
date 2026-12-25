@@ -22,6 +22,7 @@ use fujimod_emulator::board::{
 };
 use fujimod_emulator_cpu::{Register, arm64};
 use fujimod_emulator_devices::{
+    BusView,
     gic::SecurityStates,
     graph::{DeviceGraph, DeviceWindow},
     parts::gpio::Feedback,
@@ -526,6 +527,58 @@ impl RunMemory {
     pub fn in_ram(&self, base: u64, size: u64) -> bool {
         Self::within(&self.ram, base, size)
     }
+}
+
+/// Give the imaging blocks RAM of their own at `base..base + size`, where the other bus masters
+/// and the processors keep what the board has there. The RAM lies above all other memory, no
+/// processor maps it, and the returned view leads to it.
+///
+/// What the hardware has at such addresses is not proven; only a read on a camera could show it.
+/// This models what a firmware's own buffer records require of the imaging blocks, nothing more.
+pub fn add_imaging_ram(
+    graph: &mut factory::Graph,
+    memory: &RunMemory,
+    base: u64,
+    size: u64,
+) -> Result<BusView, String> {
+    const ALIGNMENT: u64 = 0x1000_0000;
+    let end = base
+        .checked_add(size)
+        .filter(|_| size != 0 && base.is_multiple_of(0x1000) && size.is_multiple_of(0x1000))
+        .ok_or_else(|| format!("invalid imaging RAM {base:#x}+{size:#x}"))?;
+    // DRAM is one memory for every bus master.
+    if memory
+        .dram()
+        .iter()
+        .any(|&(start, stop)| start < end && base < stop)
+    {
+        return Err(format!("imaging RAM {base:#x}..{end:#x} overlaps DRAM"));
+    }
+    let backing = graph
+        .ram
+        .iter()
+        .map(|ram| ram.base.saturating_add(ram.size as u64))
+        .chain(
+            graph
+                .dma_mappings
+                .iter()
+                .map(|map| map.address.saturating_add(map.size as u64)),
+        )
+        .fold(end, u64::max)
+        .checked_next_multiple_of(ALIGNMENT)
+        .ok_or("no bus address is left for imaging RAM")?;
+    let view = BusView::new(base, size, backing)?;
+    let size = usize::try_from(size).map_err(|_| "imaging RAM exceeds host address space")?;
+    graph.ram.push(factory::Ram {
+        base: backing,
+        size,
+    });
+    graph
+        .dma_mappings
+        .push(fujimod_emulator::board::memory::BusMapping::ram(
+            backing, size,
+        ));
+    Ok(view)
 }
 
 /// The run's XP5 device windows, given the RAM the run declares.
@@ -2331,6 +2384,7 @@ fn block_window(
                 );
             }
             controller.insert("dram_alias".into(), toml::Value::Boolean(false));
+            controller.insert("write_protect_pin".into(), toml::Value::Boolean(true));
             if let Some(address) = address_high {
                 controller.insert("address_high".into(), integer(*address));
             }
@@ -2745,11 +2799,12 @@ pub fn assemble_devices(
     resources: xp5_board::Resources,
     mode: Mode,
 ) -> Result<DeviceAssembly, String> {
-    assemble_devices_with_domains(windows, dials, resources, mode, true)
+    assemble_devices_with_domains(windows, None, dials, resources, mode, true)
 }
 
 fn assemble_devices_with_domains(
     windows: Vec<DeviceWindow>,
+    imaging_view: Option<BusView>,
     dials: Dials,
     mut resources: xp5_board::Resources,
     mode: Mode,
@@ -2770,6 +2825,9 @@ fn assemble_devices_with_domains(
     xp5_board::register_all(&mut graph, &windows, &mut resources, &mut unknown)?;
     if domains {
         assign_window_domains(&mut graph, &windows)?;
+    }
+    if let Some(view) = imaging_view {
+        xp5_board::imaging::assign_bus_view(&mut graph, &windows, view)?;
     }
     xp5_board::sd::require_hosts(&resources.sd)?;
     if !resources.displays.is_empty() {
@@ -2917,6 +2975,8 @@ pub struct OpenOptions {
     pub mode: Mode,
     pub processors: factory::Graph,
     pub windows: Vec<DeviceWindow>,
+    /// The imaging blocks' own view of the bus ([`add_imaging_ram`]).
+    pub imaging_view: Option<BusView>,
     /// The encoders of the body's quadrature command dials.
     pub dials: Dials,
     pub resources: xp5_board::Resources,
@@ -2984,16 +3044,28 @@ pub fn companion_backend(configured: Option<RunCpuBackend>) -> RunCpuBackend {
 /// (`factory::dynarmic_a64_available`), or as
 /// `FUJIMOD_XP5_DYNARMIC_A64` (1 or 0) says. Dynarmic A64 runs guest EL0 and
 /// EL1 only, as the Hypervisor engine does.
-pub fn dynarmic_a64_selected(engine: RunEngine) -> bool {
-    match std::env::var("FUJIMOD_XP5_DYNARMIC_A64").as_deref() {
-        Ok("1") => true,
-        Ok("0") => false,
-        _ => {
-            cfg!(target_os = "linux")
-                && engine != RunEngine::Hypervisor
-                && factory::dynarmic_a64_available()
-        }
-    }
+///
+/// A board with clock gates (`clock_gated`) keeps its devices to itself in a
+/// window (`Bus::try_lend_worker_devices`), so a device interrupt reaches the
+/// M4 only when the window ends. Its firmware can queue a second SPI message
+/// in that time, so the default leaves such a board in order on Unicorn.
+pub fn dynarmic_a64_selected(engine: RunEngine, clock_gated: bool) -> bool {
+    let asked = match std::env::var("FUJIMOD_XP5_DYNARMIC_A64").as_deref() {
+        Ok("1") => Some(true),
+        Ok("0") => Some(false),
+        _ => None,
+    };
+    dynarmic_a64_choice(asked, engine, clock_gated)
+}
+
+/// `dynarmic_a64_selected` for an explicit choice (`asked`), or the default.
+fn dynarmic_a64_choice(asked: Option<bool>, engine: RunEngine, clock_gated: bool) -> bool {
+    asked.unwrap_or_else(|| {
+        cfg!(target_os = "linux")
+            && engine != RunEngine::Hypervisor
+            && !clock_gated
+            && factory::dynarmic_a64_available()
+    })
 }
 
 /// Whether an XP5 board runs in fixed scheduler windows: in strict interactive
@@ -3027,9 +3099,11 @@ pub fn a53_el1_only(
     mode: Mode,
     policy: fujimod_emulator_cpu::ExecutionPolicy,
     supported: bool,
+    clock_gated: bool,
 ) -> bool {
     engine == RunEngine::Hypervisor
-        || (dynarmic_a64_selected(engine) && fixed_windows(false, true, mode, policy, supported))
+        || (dynarmic_a64_selected(engine, clock_gated)
+            && fixed_windows(false, true, mode, policy, supported))
 }
 
 /// Open a caller-described XP5 board using FujiMod's standard bus, CPU factory
@@ -3043,7 +3117,11 @@ pub fn open(
     let hvf = options.engine == RunEngine::Hypervisor;
     // A handover source keeps its A53 cores off Dynarmic A64; its M4 still
     // follows `companion_backend`.
-    let a64 = options.windows_as.is_none() && dynarmic_a64_selected(options.engine);
+    let clock_gated = options
+        .windows
+        .iter()
+        .any(|window| window.options.contains_key("clock_block"));
+    let a64 = options.windows_as.is_none() && dynarmic_a64_selected(options.engine, clock_gated);
     let supported = options.processors.supports_parallel_windows();
     let windows_for =
         |hvf: bool, a64: bool| fixed_windows(hvf, a64, options.mode, policy, supported);
@@ -3055,7 +3133,7 @@ pub fn open(
     let device_domains = !options.windows_as.map_or(parallel_windows, |engine| {
         windows_for(
             engine == RunEngine::Hypervisor,
-            dynarmic_a64_selected(engine),
+            dynarmic_a64_selected(engine, clock_gated),
         )
     });
     if parallel_windows {
@@ -3096,6 +3174,7 @@ pub fn open(
         .zip(options.resources.power.as_ref().map(|rail| rail.supply()));
     let assembly = assemble_devices_with_domains(
         options.windows,
+        options.imaging_view,
         options.dials,
         options.resources,
         options.mode,
@@ -3168,6 +3247,160 @@ pub fn open(
 }
 
 #[cfg(test)]
+mod imaging_ram_tests {
+    use super::{RunMemory, RunRam, add_imaging_ram};
+    use fujimod_catalog_configuration::RunEngine;
+    use fujimod_emulator::board::bus::{Bus, Mode};
+    use fujimod_emulator::board::{factory, memory::BusMapping};
+    use fujimod_emulator_cpu::timeline::Ratio;
+    use fujimod_emulator_devices::{Cx, Device, graph::DeviceGraph};
+
+    const DRAM: u64 = 0x10000;
+    const FLASH: u64 = 0xf777_c000;
+    const COMPANION_SRAM: u64 = 0xfa20_0000;
+    const SECOND_BUFFER: u64 = 0xfbbb_e000;
+
+    struct Master;
+    impl Device for Master {
+        fn name(&self) -> &'static str {
+            "test-bus-master"
+        }
+        fn read(&mut self, _: &mut Cx<'_>, _: u64, _: u8) -> u64 {
+            0
+        }
+        fn write(&mut self, _: &mut Cx<'_>, _: u64, _: u8, _: u64) {}
+    }
+
+    fn memory() -> RunMemory {
+        RunMemory::new([RunRam {
+            base: DRAM,
+            size: 0x4000,
+            dram: true,
+        }])
+        .unwrap()
+    }
+
+    /// DRAM, a page of the read-only flash copy and a page of the companion SRAM.
+    fn processors() -> factory::Graph {
+        let bases = [DRAM, FLASH, COMPANION_SRAM];
+        factory::Graph {
+            processors: vec![factory::Processor {
+                cpu_backend: Default::default(),
+                model: fujimod_emulator_cpu::Model::ArmV8A,
+                registers: vec![],
+                released: true,
+                parked_until_sgi: false,
+                mprofile: None,
+                rprofile: None,
+            }],
+            ram: bases
+                .iter()
+                .map(|&base| factory::Ram { base, size: 0x4000 })
+                .collect(),
+            dma_mappings: bases
+                .iter()
+                .map(|&base| BusMapping {
+                    permissions: if base == FLASH { 1 } else { 3 },
+                    ..BusMapping::ram(base, 0x4000)
+                })
+                .collect(),
+            decoders: vec![],
+            mappings: bases
+                .iter()
+                .map(|&base| factory::MemoryMap {
+                    core: 0,
+                    address: base,
+                    physical: base,
+                    size: 0x4000,
+                    permissions: 5,
+                })
+                .collect(),
+            peripherals: vec![],
+            instructions_per_tick: Ratio::new(1, 1).unwrap(),
+        }
+    }
+
+    #[test]
+    fn only_a_master_with_the_view_reaches_the_imaging_ram() {
+        let mut processors = processors();
+        let view = add_imaging_ram(&mut processors, &memory(), 0xf000_0000, 0x1000_0000).unwrap();
+        processors.validate().unwrap();
+        let mut graph = DeviceGraph::new();
+        let imaging = graph.attach(Box::new(Master));
+        let other = graph.attach(Box::new(Master));
+        graph.assign_bus_view(imaging, view).unwrap();
+        let mut board = processors
+            .build(
+                factory::Options::new(RunEngine::Unicorn)
+                    .with_translation_cache_size_bytes(1 << 20),
+                Bus::from_graph_one_bus(Mode::Strict, graph).unwrap(),
+                None,
+            )
+            .unwrap();
+        for base in [FLASH, COMPANION_SRAM] {
+            board.write_physical(base, &[0x11; 4]).unwrap();
+        }
+        let buffers = [FLASH, COMPANION_SRAM, SECOND_BUFFER];
+        board
+            .device_input::<Master, _>(imaging, |_, cx| {
+                for (value, &address) in (1u8..).zip(&buffers) {
+                    cx.ram_write(address, &[value; 4])?;
+                    assert_eq!(cx.ram_bytes(address, 4)?, [value; 4]);
+                }
+                cx.ram_write(DRAM, &[9; 4])
+            })
+            .unwrap();
+        board
+            .device_input::<Master, _>(other, |_, cx| {
+                // Flash copy and companion SRAM are untouched, flash stays read-only and
+                // nothing lies at the second buffer.
+                assert_eq!(cx.ram_bytes(FLASH, 4)?, [0x11; 4]);
+                assert_eq!(cx.ram_bytes(COMPANION_SRAM, 4)?, [0x11; 4]);
+                assert!(cx.ram_write(FLASH, &[0; 4]).is_err());
+                assert!(cx.ram_bytes(SECOND_BUFFER, 4).is_err());
+                // DRAM is the same memory for both.
+                assert_eq!(cx.ram_bytes(DRAM, 4)?, [9; 4]);
+                cx.ram_write(COMPANION_SRAM, &[0x22; 4])
+            })
+            .unwrap();
+        let mut seen = [0; 4];
+        for (address, expected) in [(FLASH, 0x11), (COMPANION_SRAM, 0x22)] {
+            board.read_memory(0, address, &mut seen).unwrap();
+            assert_eq!(seen, [expected; 4]);
+        }
+        board
+            .device_input::<Master, _>(imaging, |_, cx| {
+                assert_eq!(cx.ram_bytes(COMPANION_SRAM, 4)?, [2; 4]);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn imaging_ram_lies_above_all_other_memory_and_never_over_dram() {
+        let mut graph = processors();
+        graph.ram.push(factory::Ram {
+            base: 0x1_0000_0000,
+            size: 0x5000,
+        });
+        let view = add_imaging_ram(&mut graph, &memory(), 0xf000_0000, 0x1000_0000).unwrap();
+        assert_eq!(view.translate(FLASH, 4), Ok(0x1_1777_c000));
+        let ram = graph.ram.last().unwrap();
+        assert_eq!((ram.base, ram.size), (0x1_1000_0000, 0x1000_0000));
+        assert!(graph.mappings.iter().all(|map| map.physical < ram.base));
+        for (base, size) in [
+            (0, 0x20000),
+            (0xf000_0000, 0),
+            (0xf000_0800, 0x1000),
+            (0xf000_0000, 0x800),
+            (u64::MAX - 0xfff, 0x1000),
+        ] {
+            assert!(add_imaging_ram(&mut processors(), &memory(), base, size).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
 mod domain_selection_tests {
     use super::{assign_window_domains, device_windows};
     use fujimod_catalog_configuration::RunEngine;
@@ -3228,7 +3461,8 @@ mod domain_selection_tests {
                 RunEngine::Hypervisor,
                 Mode::Strict,
                 Exact,
-                supported
+                supported,
+                false
             ));
         }
         // Unicorn leaves the A53 cores to Dynarmic A64 only in strict
@@ -3237,24 +3471,42 @@ mod domain_selection_tests {
             RunEngine::Unicorn,
             Mode::Strict,
             Exact,
-            true
+            true,
+            false
         ));
         assert!(!super::a53_el1_only(
             RunEngine::Unicorn,
             Mode::Discovery,
             Interactive,
-            true
+            true,
+            false
         ));
         assert!(!super::a53_el1_only(
             RunEngine::Unicorn,
             Mode::Strict,
             Interactive,
+            false,
             false
         ));
-        assert_eq!(
-            super::a53_el1_only(RunEngine::Unicorn, Mode::Strict, Interactive, true),
-            super::dynarmic_a64_selected(RunEngine::Unicorn)
-        );
+        for clock_gated in [false, true] {
+            assert_eq!(
+                super::a53_el1_only(
+                    RunEngine::Unicorn,
+                    Mode::Strict,
+                    Interactive,
+                    true,
+                    clock_gated
+                ),
+                super::dynarmic_a64_selected(RunEngine::Unicorn, clock_gated)
+            );
+        }
+        // Clock gates keep a board in order unless A64 is asked for.
+        let choice = super::dynarmic_a64_choice;
+        assert!(!choice(None, RunEngine::Unicorn, true));
+        for clock_gated in [false, true] {
+            assert!(choice(Some(true), RunEngine::Unicorn, clock_gated));
+            assert!(!choice(Some(false), RunEngine::Unicorn, clock_gated));
+        }
     }
 
     #[test]
@@ -3557,6 +3809,22 @@ mod dram_tests {
         ] {
             let error = device_windows(&xt5, &memory(regions)).unwrap_err();
             assert!(error.contains("DRAM from address 0"), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_sd_hosts_read_the_slots_lock_switch() {
+        let xs20 = ResolvedConfiguration::bundled("xs20-330").unwrap();
+        let windows = device_windows(&xs20, &catalog_dram(&xs20)).unwrap();
+        let hosts: Vec<_> = windows.iter().filter(|w| w.kind == "sdhci").collect();
+        assert!(!hosts.is_empty());
+        for host in hosts {
+            assert_eq!(
+                host.options["controller"]["write_protect_pin"].as_bool(),
+                Some(true),
+                "{:#x}",
+                host.base
+            );
         }
     }
 

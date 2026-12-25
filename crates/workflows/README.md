@@ -108,6 +108,15 @@ Bindings expose `usb.InstallQueries`, `usb.OwnedUpload`,
 `session.upload_owned` / `uploadOwned`, `verify_owned` / `verifyOwned`.
 Firmware and allocation policy stays with the caller in each language.
 
+## `transport`: file buffers of the card operations
+
+`transport::Transport` implements `fujimod_usb::operations::card::BufferIo` for the
+mount and for the Python card calls. With `upload` facts it fills a buffer the caller
+owns through `OwnedUpload`, when that takes fewer commands than memory writes: it checks
+the stock upload code once per connection, borrows the destination pointer, and puts it
+back also after a refused transfer. With bulk read facts it reads camera RAM through a
+borrowed mapping; `restore` gives that back.
+
 Run `cargo test -p fujimod-workflows` for range, padding, packet/batch bounds,
 pointer guards, bulk completion, cancellation and full readback checks through
 the ff80 core. These checks do not measure physical camera throughput.

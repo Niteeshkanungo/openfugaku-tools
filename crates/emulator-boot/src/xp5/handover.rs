@@ -84,7 +84,16 @@ pub(crate) fn needed(
         mode,
         policy,
         supported,
+        clock_gated(configuration),
     ))
+}
+
+/// Whether the body gates peripheral clocks, as `xp5_board::boot::open` sees it.
+fn clock_gated(configuration: &ResolvedConfiguration) -> bool {
+    let hardware = configuration.reference.body.hardware.as_ref();
+    hardware
+        .and_then(|hardware| hardware.board.as_ref())
+        .is_some_and(|board| !board.peripheral_clock_gates.is_empty())
 }
 
 /// The receiving session and the boundary its run is measured from.
@@ -416,20 +425,44 @@ mod tests {
         assert_eq!(
             needed(&configuration, Mode::Strict, interactive).unwrap(),
             supported
-                && fujimod_emulator_xp5_board::boot::dynarmic_a64_selected(RunEngine::Unicorn)
+                && fujimod_emulator_xp5_board::boot::dynarmic_a64_selected(
+                    RunEngine::Unicorn,
+                    clock_gated(&configuration)
+                )
         );
         // A Dynarmic companion allows windows, so a host with Dynarmic A64
         // hands the cores over.
         configuration
             .override_cpu_backend(RunCpuBackend::Dynarmic)
             .unwrap();
-        if fujimod_emulator_xp5_board::boot::dynarmic_a64_selected(RunEngine::Unicorn) {
+        if fujimod_emulator_xp5_board::boot::dynarmic_a64_selected(
+            RunEngine::Unicorn,
+            clock_gated(&configuration),
+        ) {
             assert!(needed(&configuration, Mode::Strict, interactive).unwrap());
         }
         configuration
             .override_cpu_backend(RunCpuBackend::Unicorn)
             .unwrap();
         assert!(!needed(&configuration, Mode::Strict, interactive).unwrap());
+        // A body with clock gates hands over only when A64 is asked for.
+        let mut gated = ResolvedConfiguration::bundled("xh2s-730").unwrap();
+        gated.override_engine(RunEngine::Unicorn).unwrap();
+        assert!(clock_gated(&gated));
+        assert_eq!(gated.start, RunStart::Setup);
+        let supported = fujimod_emulator_board_graph::supports_parallel_windows(
+            &gated.reference,
+            crate::cpu_backend(&gated),
+        )
+        .unwrap();
+        assert_eq!(
+            needed(&gated, Mode::Strict, interactive).unwrap(),
+            supported
+                && fujimod_emulator_xp5_board::boot::dynarmic_a64_selected(
+                    RunEngine::Unicorn,
+                    true
+                )
+        );
         // The loader start enters the operating system at EL1 and needs none.
         let mut loader = ResolvedConfiguration::bundled("xh2-533").unwrap();
         loader.override_engine(RunEngine::Hypervisor).unwrap();

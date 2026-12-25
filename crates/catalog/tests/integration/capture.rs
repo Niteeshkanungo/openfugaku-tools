@@ -196,3 +196,53 @@ fn bounded_boot_code_capture_is_specific_to_its_firmware() {
         assert!(!state.regions.iter().any(|r| r.name == "boot-rom"));
     }
 }
+
+/// Every X-Processor 4 stock-query reader needs its flash contract, the query
+/// callback the restart facts locate and the registered diagnostic buffer.
+#[test]
+fn stock_query_flash_readers_resolve_with_their_query_callback() {
+    use fujimod_catalog_restart::RequestTransport;
+    let catalog = ReferenceCatalog::bundled().unwrap();
+    for (firmware, reader_address, callback) in [
+        ("xe4-201", 0x11c7d84, 0x206c9f8),
+        ("x100v-301", 0x1093344, 0x1e5aadc),
+    ] {
+        let selection = catalog.resolve_firmware(firmware).unwrap();
+        let flash = selection.flash.unwrap();
+        flash.validate().unwrap();
+        assert_eq!(flash.transport.as_deref(), Some("xp4-stock-query"));
+        assert_eq!(
+            (flash.window.address, flash.window.size),
+            (0xf0000000, 0x4000000)
+        );
+        let reader = flash.reader.unwrap();
+        assert!(reader.scratch.is_some() && reader.part.is_some());
+        assert!(
+            flash
+                .code_ranges
+                .iter()
+                .any(|range| range.name == reader.symbol && range.address == reader_address)
+        );
+        let restart = selection.restart.unwrap();
+        restart.validate().unwrap();
+        let Some(RequestTransport::BorrowedQuery {
+            callback_offset,
+            stock_callback,
+            forward: Some(forward),
+            ..
+        }) = restart.mechanism.transport
+        else {
+            panic!("{firmware}: no borrowed diagnostic query");
+        };
+        assert_eq!((callback_offset, stock_callback), (12, callback));
+        for address in [stock_callback, forward] {
+            assert!(
+                restart
+                    .code_checks
+                    .iter()
+                    .any(|check| check.address == address)
+            );
+        }
+        selection.bulk.unwrap().validate().unwrap();
+    }
+}

@@ -2190,6 +2190,7 @@ impl Devices {
         peer: fujimod_emulator_xpp::serial::Peer,
         clock: Option<fujimod_emulator_xpp::serial::Clock>,
         replies: BTreeMap<u32, u32>,
+        select: Option<(usize, usize, bool)>,
     ) -> Result<(), String> {
         use fujimod_emulator_xpp::serial::{DiscoveryPort, REGISTERS};
         if self
@@ -2200,6 +2201,14 @@ impl Devices {
             return Err("Overlapping X-Processor Pro serial port".into());
         }
         let mut model = DiscoveryPort::attached(base, peer)?.with_replies(replies)?;
+        if let Some((port, pin, active_high)) = select {
+            let pins = self
+                .pins
+                .as_ref()
+                .ok_or("The serial select requires GPIO wiring")?
+                .clone();
+            model = model.with_select(pins, port, 0, pin, active_high)?;
+        }
         if let Some(clock) = clock {
             model = model.with_clock(clock)?;
         }
@@ -2398,6 +2407,59 @@ impl Devices {
                 ready: lens.ready,
                 line: lens.line,
                 contacts: lens.contacts,
+            },
+            pins,
+            lines,
+        )?;
+        let id = self.models.len();
+        self.models.push(Some(Box::new(model)));
+        self.windows.push((base, base + REGISTERS, id));
+        Ok(())
+    }
+    /// An in-body stabilizer controller on a second serial port, sharing
+    /// `link` with the PL330 as the lens does.
+    pub fn xpp_stabilizer(
+        &mut self,
+        peer: crate::definition::XppStabilizer,
+        link: &fujimod_emulator_xpp::lens::LensLink,
+        lines: fujimod_emulator_xpp::resets::ExternalLines,
+    ) -> Result<(), String> {
+        use fujimod_emulator_xpp::lens::{LensPort, Profile, Timing, Wiring};
+        use fujimod_emulator_xpp::serial::REGISTERS;
+        let base = peer.port;
+        if self
+            .windows
+            .iter()
+            .any(|&(lo, hi, _)| base < hi && lo < base + REGISTERS)
+        {
+            return Err("Overlapping X-Processor Pro stabilizer port".into());
+        }
+        let pins = self
+            .pins
+            .as_ref()
+            .ok_or("The stabilizer requires GPIO wiring")?
+            .clone();
+        self.undeclared_pin_peers = true;
+        let model = LensPort::new(
+            link,
+            Profile {
+                // A read session answers header 0xffff (no pages), so the
+                // information page is never used.
+                page: vec![0],
+                replies: peer.replies.into_iter().collect(),
+            },
+            Timing {
+                ready: peer.ready_ticks,
+                release: peer.release_ticks,
+                drive: peer.ready_ticks,
+                poll: peer.poll_ticks,
+            },
+            Wiring {
+                base,
+                power: peer.power,
+                ready: peer.ready,
+                line: peer.line,
+                contacts: Vec::new(),
             },
             pins,
             lines,

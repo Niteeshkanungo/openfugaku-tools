@@ -17,6 +17,8 @@ export interface PatchFirmware {
   downloads: ReleaseDownloads;
   id: string;
   model: string;
+  /** The camera's processor, which its SD boot files are shared by. */
+  processor?: string;
   version: string;
   sha256: string;
   bytes: number;
@@ -26,7 +28,7 @@ export interface PatchFirmware {
   patch_sha256?: string;
   /** Omitted for patchless entries, such as `xpp-sd-boot-v2` SD boot bodies. */
   patch_bytes?: number;
-  /** The body's image format; `xpp-sd-boot-v2` entries are patchless. */
+  /** The body's image format. Pro and manual X-Processor 4 images are patchless. */
   image_mode?: string;
   /** The OTA release manifest of an `xpp-sd-boot-v2` body, published next to the index. */
   release_manifest?: string;
@@ -141,15 +143,23 @@ export function validateIndex(value: unknown): PatchIndex {
   for (const entry of index.firmwares) {
     if (!entry || typeof entry !== 'object')
       throw new Error('A supported firmware entry is invalid.');
-    const patchless = entry.image_mode === 'xpp-sd-boot-v2';
+    const manual = entry.image_mode === 'xp4-sd-boot-v2-manual';
+    const patchless = manual || entry.image_mode === 'xpp-sd-boot-v2';
     const filename = index.patches[entry.sha256];
     const patchBytes = entry.patch_bytes;
     const validPatch = patchless
       ? filename === undefined &&
         entry.patch_sha256 === undefined &&
         patchBytes === undefined &&
-        typeof entry.release_manifest === 'string' &&
-        releaseFilename.test(entry.release_manifest)
+        (manual
+          ? entry.processor === 'X-Processor 4' &&
+            entry.release_manifest === undefined &&
+            !entry.downloads?.sd_boot_v1 &&
+            !entry.downloads?.sd_boot_v1_installable &&
+            Array.isArray(entry.mods) &&
+            !entry.mods.includes('sd-autostart')
+          : typeof entry.release_manifest === 'string' &&
+            releaseFilename.test(entry.release_manifest))
       : filename !== undefined &&
         /^[a-zA-Z0-9][a-zA-Z0-9_.-]*\.fmpatch$/.test(filename) &&
         typeof entry.patch_sha256 === 'string' &&
@@ -173,6 +183,7 @@ export function validateIndex(value: unknown): PatchIndex {
       ) ||
       !Array.isArray(entry.mods) ||
       !entry.mods.every((name) => typeof name === 'string' && name.length > 0) ||
+      (entry.processor !== undefined && typeof entry.processor !== 'string') ||
       ![entry.id, entry.model, entry.version].every((v) => typeof v === 'string' && v.length) ||
       new URL(entry.download_url).protocol !== 'https:'
     )

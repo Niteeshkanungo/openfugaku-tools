@@ -1738,6 +1738,25 @@ mod tests {
     }
 
     #[test]
+    fn shutter_debug_keys_resolve_to_their_gpio_contacts() {
+        for (id, key, pin) in [
+            ("xh1-215", "S1", 0),
+            ("xh1-215", "S2", 1),
+            ("xt20-211", "S1", 0),
+        ] {
+            let wire = KeyWire::resolve(&selection(id), key);
+            assert!(
+                matches!(
+                    &wire,
+                    Ok(KeyWire::Digital(contact)) if contact.port == 0 && contact.pin == pin
+                ),
+                "{id} {key}: {}",
+                wire.err().unwrap_or_default()
+            );
+        }
+    }
+
+    #[test]
     fn command_dial_step_schedules_a_shared_xp4_countdown_edge() {
         let definition = serde_json::from_value(json!({
             "ram_size": 65536,

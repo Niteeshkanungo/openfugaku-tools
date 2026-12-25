@@ -4090,6 +4090,21 @@ impl Cpu for Core {
             .replace(Some(BoardExclusive { monitors, owner }));
     }
 
+    fn mpu_check(
+        &self,
+        address: u64,
+        bytes: usize,
+        access: Access,
+    ) -> Result<Option<Result<(), u32>>, String> {
+        if self.shared.rprofile.is_none() {
+            return Ok(None);
+        }
+        let address =
+            u32::try_from(address).map_err(|_| "Dynarmic virtual address exceeds 32 bits")?;
+        let permitted = self.shared.walk(address, bytes, access)?;
+        Ok(Some(permitted.map(|_| ())))
+    }
+
     fn set_armv7a_configuration_base(&self, base: u32) -> bool {
         if self.model == Model::CortexM4 || self.shared.rprofile.is_some() {
             return false;
@@ -5188,6 +5203,21 @@ impl Cpu for Core {
                     continue;
                 }
                 return Ok(Exit::BeforeInstruction(word));
+            }
+            if !thumb
+                && word >> 28 == 15
+                && let Some(outcome) = self.return_state_operation(word, pc.wrapping_add(4))?
+            {
+                self.last_progress.set(self.last_progress.get() + 1);
+                match outcome {
+                    status::ReturnState::Retired { next, .. } => {
+                        unsafe { ffi::dynarmic_set_reg(self.inst, 15, next) };
+                        check_irq = true;
+                        check_context = true;
+                        continue;
+                    }
+                    status::ReturnState::Aborted => return Ok(Exit::Stopped),
+                }
             }
             if !thumb
                 && let Some(outcome) = self

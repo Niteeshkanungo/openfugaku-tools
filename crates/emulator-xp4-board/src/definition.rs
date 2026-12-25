@@ -151,6 +151,10 @@ pub struct Definition {
     /// `xpp_storage`, `xpp_reset_gates` and the GPIO banks.
     #[serde(default)]
     pub xpp_lens: Option<XppLens>,
+    /// In-body stabilizer controller on a second X-Processor Pro serial
+    /// port, sharing the lens's word-frame and read-session link.
+    #[serde(default)]
+    pub xpp_stabilizer: Option<XppStabilizer>,
     /// Shutter motor and position sensors on the GPIO banks.
     #[serde(default)]
     pub xpp_shutter: Option<XppShutter>,
@@ -681,6 +685,10 @@ pub enum TimerLayout {
 pub struct XppBatteryGauge {
     pub port: u64,
     pub registers: Vec<(u8, u16)>,
+    /// Optional chip select as (bank, pin, active high); the gauge answers
+    /// only while that output reads active.
+    #[serde(default)]
+    pub select: Option<(usize, usize, bool)>,
 }
 
 /// Register-file peer on one X-Processor Pro serial port: (register, value)
@@ -712,6 +720,22 @@ pub struct XppLens {
     pub ready_ticks: u64,
     pub release_ticks: u64,
     pub drive_ticks: u64,
+    pub poll_ticks: u64,
+}
+
+/// In-body stabilizer controller behind one X-Processor Pro serial port:
+/// its power output, ready pad, external interrupt line and declared delays.
+/// It shares the lens's word-frame link but has no information page.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct XppStabilizer {
+    pub port: u64,
+    pub replies: Vec<(u32, u16)>,
+    pub power: (usize, usize, usize),
+    pub ready: (usize, usize),
+    pub line: usize,
+    pub ready_ticks: u64,
+    pub release_ticks: u64,
     pub poll_ticks: u64,
 }
 

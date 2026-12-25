@@ -201,6 +201,17 @@
               "minimum": 0,
               "type": "integer"
             },
+            "heap": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StockHeap"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stock C heap, when it was located: large transfers borrow a buffer there."
+            },
             "kind": {
               "const": "stock_sdk",
               "type": "string"
@@ -450,6 +461,54 @@
         "worker_slots",
         "functions",
         "checks"
+      ],
+      "type": "object"
+    },
+    "StockHeap": {
+      "additionalProperties": false,
+      "description": "The stock C heap: its `malloc(bytes)` and `free(pointer)`, and where the allocator\n(dlmalloc, as in newlib) keeps its top chunk. A chunk's size word lies 4 bytes in,\nwith bit 0 set while the chunk before it is in use; its bytes start 8 bytes in.",
+      "properties": {
+        "begin": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "code_checks": {
+          "description": "The allocator's routines and what they call. A camera where these differ keeps\nthe pool buffer.",
+          "items": {
+            "$ref": "#/$defs/CodeCheck"
+          },
+          "type": "array"
+        },
+        "end": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "free": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "malloc": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "top_cell": {
+          "description": "Address of the word that points at the top chunk.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "malloc",
+        "free",
+        "top_cell",
+        "begin",
+        "end",
+        "code_checks"
       ],
       "type": "object"
     }

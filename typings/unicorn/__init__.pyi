@@ -3,7 +3,11 @@ from typing import overload
 
 UC_ARCH_ARM: int
 UC_HOOK_CODE: int
+UC_HOOK_MEM_READ: int
+UC_HOOK_MEM_WRITE: int
 UC_MODE_ARM: int
+
+class UcError(Exception): ...
 
 class Uc:
     def __init__(self, arch: int, mode: int, cpu: int | None = None) -> None: ...
@@ -15,6 +19,17 @@ class Uc:
     def emu_start(
         self, begin: int, until: int, timeout: int = 0, count: int = 0
     ) -> None: ...
+    def hook_del(self, h: int) -> None: ...
+    # Memory-hook callbacks receive (engine, access, address, size, value, user_data).
+    @overload
+    def hook_add(
+        self,
+        htype: int,
+        callback: Callable[[Uc, int, int, int, int, None], object],
+        user_data: None = None,
+        begin: int = 1,
+        end: int = 0,
+    ) -> int: ...
     # Code-hook callbacks receive (engine, address, size, user_data).
     @overload
     def hook_add(
